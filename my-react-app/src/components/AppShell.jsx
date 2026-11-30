@@ -48,10 +48,10 @@ export default function AppShell({ user, page, onNavigate, onLogout, children })
           </div>
           <div className="min-w-0 flex-1">
             <p className="truncate text-[15px] font-extrabold leading-tight tracking-tight text-slate-900">
-              {t('บริหารจัดการ Fixture', 'Fixture Management')}
+              Fixture Management
             </p>
             <p className="mt-0.5 text-[10px] font-bold uppercase tracking-[0.16em] text-blue-600">
-              {t('FAN2 · ระบบ Fixture MM', 'FAN2 · Fixture MM')}
+              {t('FAN2 · V 2.0.0', 'FAN2 · V 2.0.0')}
             </p>
             {IS_MOCK ? (
               <span className="mt-1 inline-flex items-center rounded-md bg-amber-100 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider text-amber-700">
@@ -144,7 +144,7 @@ export default function AppShell({ user, page, onNavigate, onLogout, children })
             </button>
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-extrabold text-slate-900">
-                {t('บริหารจัดการ Fixture', 'Fixture Management')}
+                Fixture Management
               </p>
               <p className="truncate text-[10px] font-bold uppercase tracking-[0.16em] text-blue-600">
                 {t(active?.labelTh, active?.labelEn)}

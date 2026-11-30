@@ -20,7 +20,7 @@ export default function LanguageSwitcher() {
         title={t('สลับเป็นภาษาไทย', 'Switch to Thai')}
         className={`${baseClass} ${lang === 'TH' ? activeClass : inactiveClass} border-r border-slate-100`}
       >
-        {ui('thai')}
+        {ui('TH')}
       </button>
       <button
         type="button"
@@ -29,7 +29,7 @@ export default function LanguageSwitcher() {
         title={t('สลับเป็นภาษาอังกฤษ', 'Switch to English')}
         className={`${baseClass} ${lang === 'ENG' ? activeClass : inactiveClass}`}
       >
-        {ui('english')}
+        {ui('ENG')}
       </button>
     </div>
   )

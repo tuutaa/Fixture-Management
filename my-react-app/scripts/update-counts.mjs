@@ -3,7 +3,8 @@ import XLSX from 'xlsx'
 import mongoose from 'mongoose'
 
 const MONGO_URI = 'mongodb://10.192.8.238:27017/Fixture_Management'
-const FILE_PATH = 'C:/Users/ponboonc/Downloads/FixtureDataBase (2) 16 - Copy.xlsx'
+const FILE_PATH = 'C:/Users/ponboonc/Downloads/FixtureDataBase (2) 17.xlsx'
+const SHEET_NAME = 'Fixture Lists Detail'
 
 const normalizeCell = (v) => (v == null ? '' : String(v).trim())
 const splitSns = (v) => {
@@ -20,7 +21,7 @@ const parseCount = (v) => {
 
 const buf = fs.readFileSync(FILE_PATH)
 const wb = XLSX.read(buf, { type: 'buffer' })
-const ws = wb.Sheets[wb.SheetNames[0]]
+const ws = wb.Sheets[SHEET_NAME] || wb.Sheets[wb.SheetNames[0]]
 const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false })
 
 let headerIdx = 0

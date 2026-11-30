@@ -1,0 +1,37 @@
+[
+  {
+    "_id": "6b094b7f7eae1c00d87e9915",
+    "request_id": "REQ261127001",
+    "line": "A06",
+    "currentModel": "ASB0405SAJDJ",
+    "changeModel": "",
+    "changeBy": "",
+    "machine": "",
+    "type": "Breakdown",
+    "requestType": "Mainline",
+    "status": "Waiting",
+    "desc": "",
+    "items": [],
+    "breakdownItems": [
+      {
+        "sn": "TB55CS6317-29",
+        "symptom": "สปริงหัก"
+      }
+    ],
+    "requestInfo": {
+      "empId": "admin",
+      "name": "Administrator",
+      "lastname": "",
+      "date": "2026-11-27T09:21:03.032Z"
+    },
+    "issueDone": false,
+    "returnDone": false,
+    "scannedIssue": [],
+    "returnedItems": [],
+    "maintenancePending": false,
+    "maintenanceSns": [],
+    "requesterFinalApproval": false,
+    "returnApprovals": [],
+    "scanMatches": []
+  }
+]
