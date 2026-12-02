@@ -751,15 +751,7 @@ export default function OrderPage({ user }) {
                           {t('รอ Maintenance', 'Waiting for maintenance')}
                         </span>
                       ) : null}
-                      {waitingFinal ? (
-                        <span
-                          className="rounded-lg bg-blue-100 px-2 py-1 text-blue-700"
-                          title={t('Maintenance เสร็จแล้ว รอผู้ขอ Verify เพื่อปิดคำขอ', 'Maintenance done — waiting for requester approve')}
-                        >
-                          <CheckCircle2 className="mr-1 inline h-3 w-3" />
-                          {t('รอผู้ขอ Verify', 'Waiting for requester approve')}
-                        </span>
-                      ) : null}
+
                     </div>
                   ) : null}
 

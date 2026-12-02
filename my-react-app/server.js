@@ -88,7 +88,7 @@ const upload = multer({
 mongoose
   .connect(MONGO_URL, { serverSelectionTimeoutMS: 8000 })
   .then(async () => {
-    console.log('[mongo] Fixture_Management connected')
+    // console.log('[mongo] Fixture_Management connected')
     await seedAdmin()
   })
   .catch((err) => console.error('[mongo] Fixture_Management error:', err.message))
@@ -631,7 +631,7 @@ async function seedAdmin() {
     status: 'Admin',
     request_id: '',
   })
-  console.log('[seed] default admin created (admin / admin)')
+  // console.log('[seed] default admin created (admin / admin)')
 }
 
 /* ------------------------------------------------------------------ */
@@ -2514,11 +2514,15 @@ app.put(
     }
 
     /* Sign-off can be proven with explicit Emp ID + password pairs instead of a
-     * logged-in session. `requester` + `assignee` are the two on-site signers;
-     * when both are present the two-person approval is completed in one call. */
+     * logged-in session. Each verify card submits one signer (`requester` or
+     * `assignee`); sending both still completes the two-person approval at once. */
     const requesterSigner = req.body?.requester || req.body?.requesterUser || null
     const assigneeSigner = req.body?.assignee || req.body?.assigneeUser || null
-    const explicitSigners = Boolean(requesterSigner && assigneeSigner)
+    const explicitRoles = []
+    if (requesterSigner) explicitRoles.push('requester')
+    if (assigneeSigner) explicitRoles.push('assignee')
+    const signerByRole = { requester: requesterSigner, assignee: assigneeSigner }
+    const explicitSigners = explicitRoles.length > 0
     // Whoever is recorded in history / verifyInfo for this call.
     const signerUser = req.body?.user || assigneeSigner || requesterSigner || {}
     // Final approval is always signed by the requester.
@@ -2590,8 +2594,8 @@ app.put(
       })
     }
 
-    const roles = []
-    if (!explicitSigners) {
+    const roles = [...explicitRoles]
+    if (!roles.length) {
       if (actor && actor === requester) roles.push('requester')
       // Any authenticated user can verify (not just the assignee).
       if (actor && !roles.includes('assignee')) roles.push('assignee')
@@ -2665,23 +2669,16 @@ app.put(
       })
     }
 
-    // Two-person sign-off: requester + technician. Both Emp ID + password pairs
-    // are validated at /api/login before this call, so when supplied we record
-    // both approvals in one shot. Otherwise fall back to the logged-in user.
-    const approvals = explicitSigners
-      ? [
-          { role: 'requester', ...personFrom(requesterSigner) },
-          { role: 'assignee', ...personFrom(assigneeSigner) },
-        ]
-      : (Array.isArray(request.returnApprovals) ? [...request.returnApprovals] : [])
-
-    if (!explicitSigners) {
-      for (const role of roles) {
-        const approval = { role, ...personFrom(req.body?.user || {}) }
-        const index = approvals.findIndex((item) => item.role === role)
-        if (index >= 0) approvals[index] = approval
-        else approvals.push(approval)
-      }
+    // Two-person sign-off: requester + technician. Each Emp ID + password pair
+    // is validated at /api/login before this call; the approvals are merged so
+    // one person can confirm now and the other later.
+    const approvals = Array.isArray(request.returnApprovals) ? [...request.returnApprovals] : []
+    for (const role of roles) {
+      const signer = explicitSigners ? signerByRole[role] : req.body?.user
+      const approval = { role, ...personFrom(signer || {}) }
+      const index = approvals.findIndex((item) => item.role === role)
+      if (index >= 0) approvals[index] = approval
+      else approvals.push(approval)
     }
     request.returnApprovals = approvals
 
@@ -3243,13 +3240,13 @@ const NG_OUTCOME_STATUS = {
   'New One Replacement': 'Replaced',
 }
 
-/* A return-to-stock can hand fixtures to Maintenance. The originating request
- * stays Verify after Maintenance OK until the requester signs the final Verify. */
+/* เมื่อช่างยืนยัน Maintenance Done dan คำขอจะถูกปิดทันที (ไม่ต้องรอผู้ขอ Verify เพิ่ม)
+ * และบันทึก History แบบปิดคำขอพร้อมทั้งปรับสถานะเป็น Done */
 const completeMaintenanceLoops = async (sns, user) => {
   const verified = new Set((Array.isArray(sns) ? sns : []).map(text).filter(Boolean))
   if (!verified.size) return []
   const waiting = await Request.find({ status: 'Verify', maintenancePending: true })
-  const awaitingRequester = []
+  const completed = []
   for (const request of waiting) {
     const linked = [...new Set([
       ...(request.maintenanceSns || []),
@@ -3259,22 +3256,24 @@ const completeMaintenanceLoops = async (sns, user) => {
     if (!linked.some((sn) => verified.has(sn))) continue
     request.maintenancePending = false
     request.maintenanceCompletedAt = new Date()
-    request.requesterFinalApproval = false
+    request.requesterFinalApproval = true
+    request.status = 'Done'
     request.verifyInfo = personFrom(user || {})
     await request.save()
+    // บันทึก History การปิดคำขอแบบสมบูรณ์ (รวมทั้ง Maintenance + Final)
     await recordHistory(
       {
         request_id: request.request_id,
-        action: 'Maintenance Done',
-        detail: `Verify Maintenance เสร็จ — ${request.request_id} รอผู้ขอ Verify เพื่อปิดคำขอ (${linked.filter((sn) => verified.has(sn)).join(', ')})`,
+        action: 'Verify (Requester)',
+        detail: `ปิดคำขอ ${request.request_id} · ${request.type || '-'} · ยืนยัน Maintenance เสร็จแล้ว${linked.filter((sn) => verified.has(sn)).length ? ` (${linked.filter((sn) => verified.has(sn)).join(', ')})` : ''} · ก็จบงานอัตโนมัติ`,
         line: request.line,
         model: request.currentModel,
       },
       user,
     )
-    awaitingRequester.push(request.request_id)
+    completed.push(request.request_id)
   }
-  return awaitingRequester
+  return completed
 }
 
 const verifyMaintenanceFixture = async (sn, result, outcome, user) => {
@@ -3404,7 +3403,7 @@ app.post(
       fixture: verified.fixture,
       closedRequests,
       message: closedRequests.length
-        ? `${verified.message} · ${closedRequests.join(', ')} รอผู้ขอ Verify เพื่อปิดคำขอ`
+        ? `${verified.message} · ${closedRequests.join(', ')} งานจบอัตโนมัติ (คำขอปิดแล้ว)`
         : verified.message,
     })
   }),
@@ -3906,7 +3905,8 @@ const HISTORY_SECTION_ACTIONS = {
   order: [
     'Register', 'Request', 'Accept', 'Hold', 'Reject', 'Complete',
     'Issue', 'Issue (Scan)', 'Breakdown', 'Issue Spare',
-    'Verify', 'Return', 'Return (Verify)', 'Edit', 'Delete', 'Order',
+    'Verify', 'Return', 'Return (Verify)', 'Maintenance Pending', 'Maintenance Done',
+    'Edit', 'Delete', 'Order',
   ],
   pm: [
     'PM Due', '4M Document', '4M Approval Request', '4M Approve', '4M Assign',
@@ -3975,6 +3975,6 @@ app.use((error, _req, res, _next) => {
 })
 
 app.listen(PORT, () => {
-  console.log(`[api] Fixture Management MM listening on http://localhost:${PORT}`)
-  console.log(`[api] Mongo: ${MONGO_URL}`)
+  // console.log(`[api] Fixture Management MM listening on http://localhost:${PORT}`)
+  // console.log(`[api] Mongo: ${MONGO_URL}`)
 })

@@ -1,14 +1,13 @@
 import { useState } from 'react'
 import { LogIn, LogOut, Menu, Wrench, X } from 'lucide-react'
 import { cn, initials } from '../lib/format'
-import { IS_MOCK } from '../lib/api'
 import { ALL_NAV_ITEMS, isAdminUser, isPageAllowed, NAV_GROUPS } from '../lib/navigation'
 import { useLanguage } from '../context/LanguageContext'
 import LanguageSwitcher from './LanguageSwitcher'
 
 export default function AppShell({ user, page, onNavigate, onLogout, onLoginClick, children }) {
   const [mobileOpen, setMobileOpen] = useState(false)
-  const { t, ui } = useLanguage()
+  const { t } = useLanguage()
   const isAdmin = isAdminUser(user)
   const active = ALL_NAV_ITEMS.find((item) => item.key === page) || ALL_NAV_ITEMS[0]
   const visibleGroups = NAV_GROUPS
@@ -53,11 +52,7 @@ export default function AppShell({ user, page, onNavigate, onLogout, onLoginClic
             <p className="mt-0.5 text-[10px] font-bold uppercase tracking-[0.16em] text-blue-600">
               {t('FAN2 · V 2.0.0', 'FAN2 · V 2.0.0')}
             </p>
-            {IS_MOCK ? (
-              <span className="mt-1 inline-flex items-center rounded-md bg-amber-100 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider text-amber-700">
-                {ui('mockData')}
-              </span>
-            ) : null}
+            
           </div>
           <button
             type="button"

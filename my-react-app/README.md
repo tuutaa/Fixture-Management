@@ -20,13 +20,16 @@ PM → Pre-Alert → Overdue 3 day remind (Orange)
 ```
 
 - **Request** — ผู้ใช้ส่งคำขอ `Change Model` หรือ `Breakdown`
-- **Orders** — Fixture Room รับคำขอ (Accept) → เตรียม/จ่ายของ (Issue) → ME/TE ยืนยันรับ (Verify → Done)
+- **Orders** — Fixture Room รับคำขอ (Accept) → เตรียม/จ่ายของ (Issue) → ME/TE ยืนยันรับ (Verify)
+  - Modal Verify แยกช่องผู้ขอและช่าง แต่ละคนกดยืนยันด้วย Emp ID + รหัสผ่านของตนเอง ช่องที่ยืนยันแล้วจะเป็นสีเขียว
+  - ต้องสแกนคืน Fixture ให้ครบก่อนจึงกดยืนยันได้ และคำขอจะเป็น `Done` หลังผู้ขอ + ช่างยืนยันครบทั้ง 2 คน (หรือหลัง Maintenance เสร็จแล้วผู้ขอ Verify ปิดงาน)
   - Change Model เลือกได้ 2 รูปแบบ: `Change by line` (ใช้คิว 1 ชม. ต่อ Line) หรือ `Change by machine` (ระบุเครื่องจักร ไม่ใช้คิว) และ Compare Fixture List ของ Model A→B อัตโนมัติ แยกรายการ Issue / Return / Keep
 - **Register** — ลงทะเบียน Fixture ใหม่ ตรวจ `If Exist / Not Exist` ตาม Serial Number
 - **Return** — ME/TE คืน Fixture → Fixture Room ยืนยันรับคืน → ถามว่าต้องการซ่อมหรือไม่
   - `ไม่ต้อง` → เข้า `In Stock` และปิดคำขอทันที (เหมือนเดิม)
-  - `ต้องการ — Maintenance` → Fixture ที่คืนทั้งหมด (Change Model / Breakdown) เปลี่ยนเป็น `Maintenance`, คำขอยังอยู่ใน `Verify` และแสดง `รอ Maintenance` จนกว่า PM & Maintenance จะ Verify เสร็จ
-  - หลัง `Maintenance เสร็จ (Done)` การ์ดจะเปลี่ยนเป็น `รอผู้ขอ Verify` — ผู้ขอต้องกด Verify อีกครั้งเพื่อปิดคำขอ บันทึก History จะเกิดตอนนี้เท่านั้น
+  - `ต้องการ — Maintenance` → Fixture ที่คืนทั้งหมด (Change Model / Breakdown) เปลี่ยนเป็น `Maintenance`, คำขอยังอยู่ใน `Verify` และแสดง `รอ Maintenance`
+  - ช่างซ่อมเสร็จแล้วกด `ซ่อมเสร็จ / ยืนยัน` จาก Order card (Emp ID + รหัสผ่านของช่าง) — Fixture เปลี่ยนกลับเป็น `In Stock` พร้อมจ่ายงานถัดไป และการ์ดจะเปลี่ยนเป็น `รอผู้ขอ Verify` (งานเกือบปิด)
+  - ผู้ขอกด Verify อีกครั้งเพื่อปิดคำขอ บันทึก History จะเกิดตอนนี้เท่านั้น; หน้า PM & Maintenance ยังใช้ยืนยันซ่อมเสร็จแบบกลุ่มได้เช่นเดิม
 - **PM** — หน้าแยกแท็บ `PM` (4M → Approve → Start PM · ปฏิทิน · `Do this now`) และ `Maintenance` (เลือก Fixture → `Maintenance เสร็จ (Done)` / `NG`)
   แผง `Do this now` ปรับความสูงให้เท่ากับปฏิทิน แล้วเลื่อนภายในแผงได้
   Pre-Alert · Overdue 3 day remind · PM On Due · PM Over Due + `Plan PM` + `4M Approve (+XX days)`

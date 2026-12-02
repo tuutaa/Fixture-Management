@@ -13,7 +13,8 @@ const HISTORY_SECTION_ACTIONS = {
   order: [
     'Register', 'Request', 'Accept', 'Hold', 'Reject', 'Complete',
     'Issue', 'Issue (Scan)', 'Breakdown', 'Issue Spare',
-    'Verify', 'Return', 'Return (Verify)', 'Edit', 'Delete', 'Order',
+    'Verify', 'Return', 'Return (Verify)', 'Maintenance Pending', 'Maintenance Done',
+    'Edit', 'Delete', 'Order',
   ],
   pm: [
     'PM Due', '4M Document', '4M Approval Request', '4M Approve', '4M Assign',
@@ -355,19 +356,19 @@ const scanGuard = (request, user, phase = 'issue') => {
   } else if (request.status !== 'Progress' && request.status !== 'Hold') {
     return { status: 409, message: 'คำขอนี้ไม่สามารถสแกนได้อีก' }
   }
-  const assignee = text(request.acceptInfo?.empId || request.issueInfo?.empId).toLowerCase()
-  if (!assignee || actorId(user) !== assignee) {
-    return { status: 403, message: 'เฉพาะช่างที่รับงานนี้เท่านั้นที่สแกนได้' }
+  // Match the real server: any signed-in user can scan on the assigned job.
+  if (!actorId(user)) {
+    return { status: 401, message: 'กรุณาเข้าสู่ระบบก่อนสแกน' }
   }
   return null
 }
 
-/* Mock mirror of the server step after Maintenance OK: the order waits for
- * the requester's final Verify before history close. */
+/* เมื่อช่างยืนยัน Maintenance Done คำขอจะถูกปิดทันที (ไม่ต้องรอผู้ขอ Verify เพิ่ม)
+ * และบันทึก History แบบปิดคำขอพร้อมทั้งปรับสถานะเป็น Done */
 const completeMaintenanceLoops = (sns, user) => {
   const verified = new Set((Array.isArray(sns) ? sns : []).map(text).filter(Boolean))
   if (!verified.size) return []
-  const awaitingRequester = []
+  const completed = []
   for (const request of getDb().requests) {
     if (request.status !== 'Verify' || !request.maintenancePending) continue
     const linked = [...new Set([
@@ -379,22 +380,22 @@ const completeMaintenanceLoops = (sns, user) => {
     request.maintenancePending = false
     request.maintenanceSns = linked
     request.maintenanceCompletedAt = new Date().toISOString()
-    request.requesterFinalApproval = false
-    request.requesterFinalApprovalAt = null
+    request.requesterFinalApproval = true
+    request.status = 'Done'
     request.verifyInfo = personFrom(user || {})
     recordHistory(
       {
         request_id: request.request_id,
-        action: 'Maintenance Done',
-        detail: `Verify Maintenance เสร็จ — ${request.request_id} รอผู้ขอ Verify เพื่อปิดคำขอ (${linked.filter((sn) => verified.has(sn)).join(', ')})`,
+        action: 'Verify (Requester)',
+        detail: `ปิดคำขอ ${request.request_id} · ยืนยัน Maintenance เสร็จแล้ว${linked.filter((sn) => verified.has(sn)).length ? ` (${linked.filter((sn) => verified.has(sn)).join(', ')})` : ''} · ก็จบงานอัตโนมัติ`,
         line: request.line,
         model: request.currentModel,
       },
       user,
     )
-    awaitingRequester.push(request.request_id)
+    completed.push(request.request_id)
   }
-  return awaitingRequester
+  return completed
 }
 
 const verifyMaintenanceFixture = (sn, result, outcome, user) => {
@@ -1239,6 +1240,15 @@ const handleVerifyRequest = (requestId, body) => {
   const actor = actorId(body?.user)
   const requester = text(request.requestInfo?.empId).toLowerCase()
   const assignee = text(request.acceptInfo?.empId || request.issueInfo?.empId).toLowerCase()
+  // Each verify card submits exactly one signer. Both keys are still accepted
+  // so older clients can complete the two-person approval in one call.
+  const requesterSigner = body?.requester || body?.requesterUser || null
+  const assigneeSigner = body?.assignee || body?.assigneeUser || null
+  const explicitRoles = []
+  if (requesterSigner) explicitRoles.push('requester')
+  if (assigneeSigner) explicitRoles.push('assignee')
+  const signerByRole = { requester: requesterSigner, assignee: assigneeSigner }
+  const signerUser = body?.user || assigneeSigner || requesterSigner || {}
 
   // Final requester Verify is deliberately separate from Maintenance OK.
   if (body?.finalApproval === true || body?.requesterFinal === true) {
@@ -1293,9 +1303,11 @@ const handleVerifyRequest = (requestId, body) => {
     }
   }
 
-  const roles = []
-  if (actor && actor === requester) roles.push('requester')
-  if (actor && actor === assignee && !roles.includes('assignee')) roles.push('assignee')
+  const roles = [...explicitRoles]
+  if (!roles.length) {
+    if (actor && actor === requester) roles.push('requester')
+    if (actor && actor === assignee && !roles.includes('assignee')) roles.push('assignee')
+  }
   if (!roles.length) fail('เฉพาะผู้ขอหรือช่างที่รับงานเท่านั้นที่ยืนยันการคืนได้', 403)
 
   const plan = planForRequest(request)
@@ -1346,7 +1358,8 @@ const handleVerifyRequest = (requestId, body) => {
 
   const approvals = Array.isArray(request.returnApprovals) ? [...request.returnApprovals] : []
   for (const role of roles) {
-    const approval = { role, ...personFrom(body?.user) }
+    const signer = explicitRoles.length ? signerByRole[role] : body?.user
+    const approval = { role, ...personFrom(signer || {}) }
     const index = approvals.findIndex((item) => item.role === role)
     if (index >= 0) approvals[index] = approval
     else approvals.push(approval)
@@ -1355,7 +1368,7 @@ const handleVerifyRequest = (requestId, body) => {
 
   const approved = new Set(approvals.map((item) => item.role))
   if (!approved.has('requester') || !approved.has('assignee')) {
-    request.verifyInfo = personFrom(body?.user)
+    request.verifyInfo = personFrom(signerUser)
     const waiting = approved.has('requester') ? 'assignee' : 'requester'
     recordHistory(
       {
@@ -1365,7 +1378,7 @@ const handleVerifyRequest = (requestId, body) => {
         line: request.line,
         model: request.currentModel,
       },
-      body?.user,
+      signerUser,
     )
     return {
       success: true,

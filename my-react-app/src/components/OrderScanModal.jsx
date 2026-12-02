@@ -100,18 +100,6 @@ const MatchList = ({ title, icon: Icon, items, matches, emptyText, t }) => {
   )
 }
 
-const ApprovalRow = ({ done, title, caption }) => (
-  <div className={`flex items-center gap-2 rounded-xl border px-3 py-2 ${done ? 'border-emerald-200 bg-white' : 'border-slate-200 bg-white/70'}`}>
-    {done
-      ? <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-      : <Clock3 className="h-4 w-4 shrink-0 text-slate-400" />}
-    <div className="min-w-0">
-      <p className={`text-[11px] font-black ${done ? 'text-emerald-700' : 'text-slate-600'}`}>{title}</p>
-      <p className="truncate text-[10px] font-semibold text-slate-400">{caption}</p>
-    </div>
-  </div>
-)
-
 export default function OrderScanModal({ open, request, user, phase = 'issue', onClose, onDone, onVerify, onProgress }) {
   const toast = useToast()
   const { t, requestType } = useLabels()
@@ -135,6 +123,8 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
   const [techEmpId, setTechEmpId] = useState('')
   const [techPass, setTechPass] = useState('')
   const [wantsMaintenance, setWantsMaintenance] = useState(false)
+  const [signingRole, setSigningRole] = useState('')
+  const [signerError, setSignerError] = useState('')
 
   useEffect(() => {
     if (!open || !request) return
@@ -149,6 +139,8 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
     setTechEmpId(request?.acceptInfo?.empId || request?.issueInfo?.empId || '')
     setTechPass('')
     setWantsMaintenance(false)
+    setSigningRole('')
+    setSignerError('')
   }, [open, request, phase])
 
   useEffect(() => {
@@ -201,6 +193,7 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
     : matches.length
   const total = plan.length || matches.length
   const allMatched = plan.length > 0 ? matchedCount === plan.length : matches.length > 0
+  const returnComplete = Boolean(current?.returnDone || current?.returnScanDone || allMatched)
 
   const actor = String(user?.userId || user?.empId || '').toLowerCase()
   const requestorId = String(current?.requestInfo?.empId || '').toLowerCase()
@@ -266,42 +259,59 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
   }
 
   const confirm = async () => {
-    if (!canConfirm || !allMatched) return
-    if (!isReturn && !reason.trim()) {
+    if (isReturn || !canConfirm || !allMatched) return
+    if (!reason.trim()) {
       setError(t('กรุณากรอก Action — ระบุว่าซ่อม / เปลี่ยนอะไรก่อนยืนยัน', 'Please enter the Action — what was repaired/changed — before confirming'))
       return
     }
     setConfirming(true)
     setError('')
     try {
-      if (isReturn) {
-        // Verify needs two people, each proving identity with Emp ID + password.
-        if (!reqEmpId.trim() || !reqPass || !techEmpId.trim() || !techPass) {
-          setError(t('กรุณากรอก Emp ID และรหัสผ่านทั้งผู้ขอและช่าง', 'Please enter Emp ID and password for both requester and technician'))
-          return
-        }
-        if (reqEmpId.trim().toLowerCase() === techEmpId.trim().toLowerCase()) {
-          setError(t('ผู้ขอและช่างต้องเป็นคนละคน (Emp ID ต่างกัน)', 'Requester and technician must be different people (different Emp ID)'))
-          return
-        }
-        const payload = await onVerify?.(current, {
-          requester: { empId: reqEmpId.trim(), pass: reqPass },
-          assignee: { empId: techEmpId.trim(), pass: techPass },
-          maintenance: wantsMaintenance,
-        })
-        if (payload === false) return
-        if (payload?.request) setCurrent(payload.request)
-        toast.success(sm(payload?.message || t('ยืนยันปิดงานแล้ว', 'Job verified and closed')))
-      } else {
-        const data = await api.confirmScan(current.request_id, user, reason)
-        toast.success(sm(data.message))
-        onDone?.()
-      }
+      const data = await api.confirmScan(current.request_id, user, reason)
+      toast.success(sm(data.message))
+      onDone?.()
       onClose?.()
     } catch (err) {
       setError(sm(err.message))
     } finally {
       setConfirming(false)
+    }
+  }
+
+  // One signer per section: requester and technician each confirm with their own
+  // Emp ID + password. A successful section turns green without closing the
+  // modal; the order is Done only after the return scan and both approvals.
+  const confirmSigner = async (role) => {
+    if (!isReturn || !allMatched || hasApproval(role) || signingRole) return
+    const empId = (role === 'requester' ? reqEmpId : techEmpId).trim()
+    const pass = role === 'requester' ? reqPass : techPass
+    if (!empId || !pass) {
+      setSignerError(t('กรุณากรอก Emp ID และรหัสผ่าน', 'Please enter Emp ID and password'))
+      return
+    }
+
+    setSigningRole(role)
+    setSignerError('')
+    try {
+      const payload = await onVerify?.(current, {
+        role,
+        empId,
+        pass,
+        maintenance: wantsMaintenance,
+      })
+      if (payload === false) return
+      if (payload?.request) setCurrent(payload.request)
+      if (role === 'requester') setReqPass('')
+      else setTechPass('')
+      toast.success(sm(payload?.message || t('ยืนยันสำเร็จ', 'Confirmed')))
+      onDone?.()
+      // Both signatures are in: either the job is Done, or it moves on to
+      // Maintenance. Either way there is nothing left to sign in this modal.
+      if (payload?.request?.status === 'Done' || payload?.maintenancePending) onClose?.()
+    } catch (err) {
+      setSignerError(sm(err.message))
+    } finally {
+      setSigningRole('')
     }
   }
 
@@ -317,7 +327,14 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
     if (!isReturn) {
       return t('✅ ตรงครบ — กดตกลงเพื่ออัปเดตสถานะ', '✅ All matched — press Confirm to update statuses')
     }
-    return t('สแกนคืนครบ — กรอก Emp ID/รหัสผ่าน 2 คน แล้วกดยืนยันปิดงาน', 'All returned — enter both Emp IDs/passwords then confirm to close')
+    const waiting = !hasApproval('requester')
+      ? t('ผู้ขอ', 'requester')
+      : !hasApproval('assignee')
+        ? t('ช่าง', 'technician')
+        : ''
+    return waiting
+      ? t(`สแกนคืนครบแล้ว — รอ ${waiting} กดยืนยันในช่องของตน`, `Returns complete — waiting for the ${waiting} to confirm`)
+      : t('ยืนยันครบทั้ง 2 คนแล้ว', 'Both people have confirmed')
   }
 
   return (
@@ -336,18 +353,20 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
       footer={
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-[11px] font-semibold text-slate-500">{footerText()}</div>
-          <Button
-            variant="success"
-            size="sm"
-            onClick={confirm}
-            disabled={!canConfirm || !allMatched || planLoading || confirming || resetting}
-          >
-            {confirming
-              ? t('กำลังอัปเดต…', 'Updating…')
-              : isReturn
-                ? t('ยืนยันปิดงาน', 'Confirm & close')
-                : t('ตกลง', 'Confirm')}
-          </Button>
+          {isReturn ? (
+            <Button variant="secondary" size="sm" onClick={onClose} disabled={confirming || Boolean(signingRole)}>
+              {t('ปิด', 'Close')}
+            </Button>
+          ) : (
+            <Button
+              variant="success"
+              size="sm"
+              onClick={confirm}
+              disabled={!canConfirm || !allMatched || planLoading || confirming || resetting}
+            >
+              {confirming ? t('กำลังอัปเดต…', 'Updating…') : t('ตกลง', 'Confirm')}
+            </Button>
+          )}
         </div>
       }
     >
@@ -508,69 +527,173 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
 
           {isReturn ? (
             <div className="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-3">
-              <p className="text-[10px] font-black uppercase tracking-[0.14em] text-emerald-700">
-                {t('ยืนยันปิดงานด้วย Emp ID + รหัสผ่าน 2 คน', 'Two-person sign-off with Emp ID + password')}
-              </p>
-              <div className="grid gap-2 sm:grid-cols-2">
-                <ApprovalRow
-                  done={hasApproval('requester')}
-                  title={t('ผู้ขอ (Request)', 'Requester')}
-                  caption={personLabel(current?.requestInfo)}
-                />
-                <ApprovalRow
-                  done={hasApproval('assignee')}
-                  title={t('ช่าง (Technician)', 'Technician')}
-                  caption={personLabel(current?.acceptInfo || current?.issueInfo)}
-                />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[10px] font-black uppercase tracking-[0.14em] text-emerald-700">
+                  {t('ปิดงาน 3 ขั้นตอน — สแกนคืน + ผู้ขอ + ช่าง', 'Three-step close — return scan + requester + technician')}
+                </p>
+                <p className={`text-[10px] font-bold ${allMatched ? 'text-emerald-700' : 'text-orange-600'}`}>
+                  {allMatched
+                    ? t('ขั้นที่ 1 ครบแล้ว', 'Step 1 complete')
+                    : t('สแกนคืนให้ครบก่อนยืนยัน', 'Finish the return scan first')}
+                </p>
+              </div>
+
+              <div className="grid gap-2 sm:grid-cols-3">
+                {[
+                  {
+                    done: returnComplete,
+                    title: t('1. รับคืน Fixture', '1. Return fixtures'),
+                    caption: `${matchedCount}/${total}`,
+                  },
+                  {
+                    done: hasApproval('requester'),
+                    title: t('2. ผู้ขอยืนยัน', '2. Requester confirm'),
+                    caption: personLabel(current?.requestInfo),
+                  },
+                  {
+                    done: hasApproval('assignee'),
+                    title: t('3. ช่างยืนยัน', '3. Technician confirm'),
+                    caption: personLabel(current?.acceptInfo || current?.issueInfo),
+                  },
+                ].map((step) => (
+                  <div
+                    key={step.title}
+                    className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 transition-colors ${
+                      step.done
+                        ? 'border-emerald-300 bg-emerald-100/70'
+                        : 'border-slate-200 bg-white/80'
+                    }`}
+                  >
+                    {step.done
+                      ? <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                      : <Clock3 className="h-4 w-4 shrink-0 text-slate-400" />}
+                    <div className="min-w-0">
+                      <p className={`text-[10px] font-black ${step.done ? 'text-emerald-700' : 'text-slate-600'}`}>{step.title}</p>
+                      <p className="truncate text-[9px] font-semibold text-slate-400">{step.caption}</p>
+                    </div>
+                  </div>
+                ))}
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
-                <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-white p-3">
-                  <p className="text-[10px] font-black uppercase tracking-[0.14em] text-slate-600">
-                    {t('ผู้ขอ (Requester)', 'Requester')}
-                  </p>
-                  <div className="space-y-1.5">
-                    <p className="text-[9px] font-black uppercase tracking-[0.14em] text-slate-500">{t('Emp ID', 'Emp ID')}</p>
-                    <Input
-                      value={reqEmpId}
-                      onChange={(event) => setReqEmpId(event.target.value)}
-                      placeholder={t('Emp ID ผู้ขอ', 'Requester Emp ID')}
-                    />
+                <div className={`flex flex-col gap-2 rounded-xl border p-3 transition-colors ${
+                  hasApproval('requester')
+                    ? 'border-emerald-300 bg-emerald-50'
+                    : 'border-slate-200 bg-white'
+                }`}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className={`text-[10px] font-black uppercase tracking-[0.14em] ${
+                        hasApproval('requester') ? 'text-emerald-700' : 'text-slate-600'
+                      }`}>
+                        {t('ผู้ขอ (Requester)', 'Requester')}
+                      </p>
+                      <p className="truncate text-[10px] font-semibold text-slate-400">{personLabel(current?.requestInfo)}</p>
+                    </div>
+                    {hasApproval('requester')
+                      ? <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
+                      : <Clock3 className="h-5 w-5 shrink-0 text-slate-300" />}
                   </div>
-                  <div className="space-y-1.5">
-                    <p className="text-[9px] font-black uppercase tracking-[0.14em] text-slate-500">{t('รหัสผ่าน', 'Password')}</p>
-                    <Input
-                      type="password"
-                      value={reqPass}
-                      onChange={(event) => setReqPass(event.target.value)}
-                      placeholder={t('รหัสผ่าน', 'Password')}
-                    />
-                  </div>
+
+                  {hasApproval('requester') ? (
+                    <p className="rounded-lg bg-white/70 px-2 py-1.5 text-[11px] font-bold text-emerald-700">
+                      {t('ยืนยันแล้ว', 'Confirmed')}
+                    </p>
+                  ) : (
+                    <>
+                      <div className="space-y-1.5">
+                        <p className="text-[9px] font-black uppercase tracking-[0.14em] text-slate-500">{t('Emp ID', 'Emp ID')}</p>
+                        <Input
+                          value={reqEmpId}
+                          onChange={(event) => setReqEmpId(event.target.value)}
+                          placeholder={t('Emp ID ผู้ขอ', 'Requester Emp ID')}
+                          disabled={Boolean(signingRole)}
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <p className="text-[9px] font-black uppercase tracking-[0.14em] text-slate-500">{t('รหัสผ่าน', 'Password')}</p>
+                        <Input
+                          type="password"
+                          value={reqPass}
+                          onChange={(event) => setReqPass(event.target.value)}
+                          placeholder={t('รหัสผ่าน', 'Password')}
+                          disabled={Boolean(signingRole)}
+                        />
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="success"
+                        onClick={() => confirmSigner('requester')}
+                        disabled={!allMatched || planLoading || Boolean(signingRole)}
+                      >
+                        {signingRole === 'requester' ? t('กำลังยืนยัน…', 'Confirming…') : t('ยืนยันผู้ขอ', 'Confirm requester')}
+                      </Button>
+                    </>
+                  )}
                 </div>
 
-                <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-white p-3">
-                  <p className="text-[10px] font-black uppercase tracking-[0.14em] text-slate-600">
-                    {t('ช่าง (Technician)', 'Technician')}
-                  </p>
-                  <div className="space-y-1.5">
-                    <p className="text-[9px] font-black uppercase tracking-[0.14em] text-slate-500">{t('Emp ID', 'Emp ID')}</p>
-                    <Input
-                      value={techEmpId}
-                      onChange={(event) => setTechEmpId(event.target.value)}
-                      placeholder={t('Emp ID ช่าง', 'Technician Emp ID')}
-                    />
+                <div className={`flex flex-col gap-2 rounded-xl border p-3 transition-colors ${
+                  hasApproval('assignee')
+                    ? 'border-emerald-300 bg-emerald-50'
+                    : 'border-slate-200 bg-white'
+                }`}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className={`text-[10px] font-black uppercase tracking-[0.14em] ${
+                        hasApproval('assignee') ? 'text-emerald-700' : 'text-slate-600'
+                      }`}>
+                        {t('ช่าง (Technician)', 'Technician')}
+                      </p>
+                      <p className="truncate text-[10px] font-semibold text-slate-400">{personLabel(current?.acceptInfo || current?.issueInfo)}</p>
+                    </div>
+                    {hasApproval('assignee')
+                      ? <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
+                      : <Clock3 className="h-5 w-5 shrink-0 text-slate-300" />}
                   </div>
-                  <div className="space-y-1.5">
-                    <p className="text-[9px] font-black uppercase tracking-[0.14em] text-slate-500">{t('รหัสผ่าน', 'Password')}</p>
-                    <Input
-                      type="password"
-                      value={techPass}
-                      onChange={(event) => setTechPass(event.target.value)}
-                      placeholder={t('รหัสผ่าน', 'Password')}
-                    />
-                  </div>
+
+                  {hasApproval('assignee') ? (
+                    <p className="rounded-lg bg-white/70 px-2 py-1.5 text-[11px] font-bold text-emerald-700">
+                      {t('ยืนยันแล้ว', 'Confirmed')}
+                    </p>
+                  ) : (
+                    <>
+                      <div className="space-y-1.5">
+                        <p className="text-[9px] font-black uppercase tracking-[0.14em] text-slate-500">{t('Emp ID', 'Emp ID')}</p>
+                        <Input
+                          value={techEmpId}
+                          onChange={(event) => setTechEmpId(event.target.value)}
+                          placeholder={t('Emp ID ช่าง', 'Technician Emp ID')}
+                          disabled={Boolean(signingRole)}
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <p className="text-[9px] font-black uppercase tracking-[0.14em] text-slate-500">{t('รหัสผ่าน', 'Password')}</p>
+                        <Input
+                          type="password"
+                          value={techPass}
+                          onChange={(event) => setTechPass(event.target.value)}
+                          placeholder={t('รหัสผ่าน', 'Password')}
+                          disabled={Boolean(signingRole)}
+                        />
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="success"
+                        onClick={() => confirmSigner('assignee')}
+                        disabled={!allMatched || planLoading || Boolean(signingRole)}
+                      >
+                        {signingRole === 'assignee' ? t('กำลังยืนยัน…', 'Confirming…') : t('ยืนยันช่าง', 'Confirm technician')}
+                      </Button>
+                    </>
+                  )}
                 </div>
               </div>
+
+              {signerError ? (
+                <p className="flex items-center gap-1.5 rounded-xl bg-red-50 px-2 py-1.5 text-[11px] font-semibold text-red-600">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0" /> {signerError}
+                </p>
+              ) : null}
 
               <label className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-[11px] font-semibold ${
                 hasReturnableItem
@@ -581,7 +704,7 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
                   type="checkbox"
                   className="mt-0.5 h-4 w-4"
                   checked={wantsMaintenance && hasReturnableItem}
-                  disabled={!hasReturnableItem}
+                  disabled={!hasReturnableItem || Boolean(signingRole)}
                   onChange={(event) => setWantsMaintenance(event.target.checked)}
                 />
                 <span>

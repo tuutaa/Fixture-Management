@@ -405,12 +405,393 @@ const buildMachines = (fixtures) => {
   return machines
 }
 
+/* Demo orders: one or more cards for every status the Order page can show.
+ * They reference real fixture SNs so scan/compare actions still work. */
+const buildRequests = (fixtures, users) => {
+  const pairs = new Map()
+  for (const fixture of fixtures) {
+    if (!fixture.fixtureBase || fixture.line === 'N/A') continue
+    const key = `${fixture.line}|${fixture.fixtureBase}`
+    if (!pairs.has(key)) {
+      pairs.set(key, {
+        line: fixture.line,
+        model: fixture.model,
+        base: fixture.fixtureBase,
+        inUse: [],
+        inStock: [],
+      })
+    }
+    const pair = pairs.get(key)
+    if (fixture.status === 'In Use') pair.inUse.push(fixture)
+    else if (fixture.status === 'In Stock') pair.inStock.push(fixture)
+  }
+
+  const usablePairs = [...pairs.values()]
+    .filter((pair) => pair.inUse.length && pair.inStock.length)
+    .sort((a, b) => b.inUse.length - a.inUse.length)
+  if (!usablePairs.length) return []
+
+  const primary = usablePairs[0]
+  const secondary = usablePairs.find((pair) => pair.base !== primary.base) || primary
+
+  const modelsByLine = new Map()
+  for (const fixture of fixtures) {
+    if (!fixture.line || fixture.line === 'N/A' || !fixture.model || fixture.model === 'N/A') continue
+    if (!modelsByLine.has(fixture.line)) modelsByLine.set(fixture.line, new Set())
+    modelsByLine.get(fixture.line).add(fixture.model)
+  }
+  const changeLine = [...modelsByLine.entries()].find(([, models]) => models.size >= 2)
+  const changeModels = changeLine ? [...changeLine[1]] : [primary.model, secondary.model]
+  const changeLineName = changeLine?.[0] || primary.line
+  const [changeFrom, changeTo, changeAlt] = changeModels
+
+  const signed = users.filter((user) => user.empId !== 'admin')
+  const person = (index, daysAgo = 0) => {
+    const user = signed[index % Math.max(signed.length, 1)] || {
+      empId: '10001',
+      name: 'Demo User',
+      lastname: '',
+    }
+    return {
+      empId: text(user.empId),
+      name: text(user.name),
+      lastname: text(user.lastname),
+      date: stampAt(-daysAgo, 8, 30),
+    }
+  }
+
+  const stamp = todayInput().slice(2).replace(/-/g, '')
+  let seq = 0
+  const make = (overrides = {}) => {
+    seq += 1
+    return {
+      _id: `req-seed-${seq}`,
+      request_id: `REQ${stamp}${pad(seq, 3)}`,
+      line: '',
+      currentModel: '',
+      changeModel: '',
+      changeBy: '',
+      machine: '',
+      type: 'Breakdown',
+      requestType: 'Mainline',
+      step: '',
+      dueDate: dayOffset(2),
+      status: 'Waiting',
+      desc: '',
+      queueDate: '',
+      queueSlot: '',
+      breakdownItems: [],
+      items: [],
+      scannedIssue: [],
+      returnedItems: [],
+      scanMatches: [],
+      returnApprovals: [],
+      issueDone: false,
+      returnDone: false,
+      returnScanDone: false,
+      maintenancePending: false,
+      maintenanceSns: [],
+      maintenanceRequestedAt: null,
+      maintenanceCompletedAt: null,
+      requesterFinalApproval: false,
+      requesterFinalApprovalAt: null,
+      action: '',
+      issueInfo: null,
+      verifyInfo: null,
+      ...overrides,
+    }
+  }
+
+  const issueMatch = (spare, broken, planIndex = 0) => ({
+    sn: spare.sn,
+    scannedSn: String(spare.sn).toLowerCase(),
+    planSn: broken.sn,
+    planIndex,
+    action: 'issue',
+    position: spare.position || '',
+    process: spare.process || '',
+  })
+  const returnMatch = (broken, planIndex = 1) => ({
+    sn: broken.sn,
+    scannedSn: String(broken.sn).toLowerCase(),
+    planSn: broken.sn,
+    planIndex,
+    action: 'return',
+    position: broken.position || '',
+    process: broken.process || '',
+  })
+  const approval = (role, index, daysAgo = 1) => ({ role, ...person(index, daysAgo) })
+  const breakdown = (broken, symptom) => [{ sn: broken.sn, symptom }]
+
+  const primaryBroken = primary.inUse
+  const primaryStock = primary.inStock
+  const secondaryBroken = secondary.inUse
+  const secondaryStock = secondary.inStock
+
+  const requests = [
+    /* Waiting — Change Model */
+    make({
+      line: changeLineName,
+      currentModel: changeFrom,
+      changeModel: changeTo,
+      changeBy: 'line',
+      queueDate: dayOffset(1),
+      queueSlot: '09:00',
+      type: 'Change Model',
+      requestType: 'Mainline',
+      desc: `${changeFrom} → ${changeTo}`,
+      requestInfo: person(0, 2),
+      dueDate: dayOffset(3),
+    }),
+
+    /* Waiting — Breakdown */
+    make({
+      line: secondary.line,
+      currentModel: secondary.model,
+      type: 'Breakdown',
+      requestType: 'Rotor',
+      breakdownItems: breakdown(secondaryBroken[0], 'Sensor ไม่ตอบสนอง'),
+      desc: 'Fixture ตรวจไม่เจอชิ้นงาน',
+      requestInfo: person(1, 1),
+      dueDate: dayOffset(2),
+    }),
+
+    /* Progress — accepted, waiting for the issue scan */
+    make({
+      line: secondary.line,
+      currentModel: secondary.model,
+      type: 'Breakdown',
+      requestType: 'Winding',
+      status: 'Progress',
+      breakdownItems: breakdown(secondaryBroken[1], 'Motor สั่นผิดปกติ'),
+      desc: 'ต้องเปลี่ยน Fixture ระหว่างผลิต',
+      requestInfo: person(2, 3),
+      acceptInfo: person(3, 1),
+      dueDate: dayOffset(1),
+    }),
+
+    /* Hold — accepted then paused */
+    make({
+      line: changeLineName,
+      currentModel: changeAlt || changeFrom,
+      changeModel: changeTo,
+      changeBy: 'machine',
+      machine: `${changeLineName}-M01`,
+      type: 'Change Model',
+      requestType: 'Mainline',
+      status: 'Hold',
+      desc: `${changeAlt || changeFrom} → ${changeTo} (รออะไหล่)`,
+      requestInfo: person(4, 4),
+      acceptInfo: person(5, 2),
+      dueDate: dayOffset(4),
+    }),
+
+    /* Verify — return scan still pending */
+    make({
+      line: primary.line,
+      currentModel: primary.model,
+      type: 'Breakdown',
+      requestType: 'Mainline',
+      status: 'Verify',
+      breakdownItems: breakdown(primaryBroken[0], 'Head หลวม'),
+      desc: 'รอสแกนคืน Fixture ตัวเสีย',
+      requestInfo: person(0, 3),
+      issueInfo: person(1, 1),
+      acceptInfo: person(1, 1),
+      items: [primaryStock[0].sn],
+      scannedIssue: [primaryStock[0].sn],
+      scanMatches: [issueMatch(primaryStock[0], primaryBroken[0])],
+      issueDone: true,
+      dueDate: dayOffset(1),
+    }),
+
+    /* Verify — requester already confirmed, waiting for technician */
+    make({
+      line: primary.line,
+      currentModel: primary.model,
+      type: 'Breakdown',
+      requestType: 'Mainline',
+      status: 'Verify',
+      breakdownItems: breakdown(primaryBroken[1], 'Bearing เสียงดัง'),
+      desc: 'ผู้ขอยืนยันแล้ว รอช่างยืนยันปิดงาน',
+      requestInfo: person(2, 3),
+      issueInfo: person(3, 1),
+      acceptInfo: person(3, 1),
+      items: [primaryStock[1].sn],
+      scannedIssue: [primaryStock[1].sn],
+      returnedItems: [primaryBroken[1].sn],
+      scanMatches: [issueMatch(primaryStock[1], primaryBroken[1]), returnMatch(primaryBroken[1])],
+      issueDone: true,
+      returnDone: true,
+      returnScanDone: true,
+      returnApprovals: [approval('requester', 2, 0)],
+      dueDate: dayOffset(1),
+    }),
+
+    /* Verify — technician already confirmed, waiting for requester */
+    make({
+      line: primary.line,
+      currentModel: primary.model,
+      type: 'Breakdown',
+      requestType: 'Mainline',
+      status: 'Verify',
+      breakdownItems: breakdown(primaryBroken[2], 'Air leak'),
+      desc: 'ช่างยืนยันแล้ว รอผู้ขอยืนยัน',
+      requestInfo: person(4, 3),
+      issueInfo: person(5, 1),
+      acceptInfo: person(5, 1),
+      items: [primaryStock[2].sn],
+      scannedIssue: [primaryStock[2].sn],
+      returnedItems: [primaryBroken[2].sn],
+      scanMatches: [issueMatch(primaryStock[2], primaryBroken[2]), returnMatch(primaryBroken[2])],
+      issueDone: true,
+      returnDone: true,
+      returnScanDone: true,
+      returnApprovals: [approval('assignee', 5, 0)],
+      dueDate: dayOffset(1),
+    }),
+
+    /* Verify — both confirmed, fixtures waiting for Maintenance */
+    make({
+      line: primary.line,
+      currentModel: primary.model,
+      type: 'Breakdown',
+      requestType: 'Mainline',
+      status: 'Verify',
+      breakdownItems: breakdown(primaryBroken[3], 'Spindle ฝืด'),
+      desc: 'ส่งซ่อมบำรุงหลังตรวจรับคืน',
+      requestInfo: person(6, 4),
+      issueInfo: person(7, 2),
+      acceptInfo: person(7, 2),
+      items: [primaryStock[3].sn],
+      scannedIssue: [primaryStock[3].sn],
+      returnedItems: [primaryBroken[3].sn],
+      scanMatches: [issueMatch(primaryStock[3], primaryBroken[3]), returnMatch(primaryBroken[3])],
+      issueDone: true,
+      returnDone: true,
+      returnScanDone: true,
+      returnApprovals: [approval('requester', 6, 1), approval('assignee', 7, 1)],
+      maintenancePending: true,
+      maintenanceSns: [primaryBroken[3].sn],
+      maintenanceRequestedAt: stampAt(-1, 10, 0),
+      dueDate: dayOffset(1),
+    }),
+
+    /* Verify — Maintenance done, waiting for requester final close */
+    make({
+      line: primary.line,
+      currentModel: primary.model,
+      type: 'Breakdown',
+      requestType: 'Mainline',
+      status: 'Verify',
+      breakdownItems: breakdown(primaryBroken[4], 'Valve ตัน'),
+      desc: 'Maintenance เสร็จแล้ว รอผู้ขอ Verify ปิดงาน',
+      requestInfo: person(8, 5),
+      issueInfo: person(9, 2),
+      acceptInfo: person(9, 2),
+      items: [primaryStock[4].sn],
+      scannedIssue: [primaryStock[4].sn],
+      returnedItems: [primaryBroken[4].sn],
+      scanMatches: [issueMatch(primaryStock[4], primaryBroken[4]), returnMatch(primaryBroken[4])],
+      issueDone: true,
+      returnDone: true,
+      returnScanDone: true,
+      returnApprovals: [approval('requester', 8, 2), approval('assignee', 9, 2)],
+      maintenanceSns: [primaryBroken[4].sn],
+      maintenanceCompletedAt: stampAt(0, 8, 0),
+      dueDate: dayOffset(1),
+    }),
+
+    /* Done — closed order */
+    make({
+      line: secondary.line,
+      currentModel: secondary.model,
+      type: 'Breakdown',
+      requestType: 'Mainline',
+      status: 'Done',
+      breakdownItems: breakdown(secondaryBroken[2], 'เปลี่ยน Sensor'),
+      desc: 'ปิดงานเรียบร้อย',
+      requestInfo: person(1, 7),
+      issueInfo: person(2, 5),
+      acceptInfo: person(2, 5),
+      verifyInfo: person(1, 4),
+      items: [secondaryStock[0].sn],
+      scannedIssue: [secondaryStock[0].sn],
+      returnedItems: [secondaryBroken[2].sn],
+      scanMatches: [issueMatch(secondaryStock[0], secondaryBroken[2]), returnMatch(secondaryBroken[2])],
+      issueDone: true,
+      returnDone: true,
+      returnScanDone: true,
+      returnApprovals: [approval('requester', 1, 4), approval('assignee', 2, 4)],
+      requesterFinalApproval: true,
+      requesterFinalApprovalAt: stampAt(-4, 9, 0),
+      dueDate: dayOffset(-2),
+    }),
+  ]
+
+  // Baseline fixtures can already be PM-overdue, which makes the real 4M
+  // document rule block every signed-in action on the demo cards. Give only the
+  // fixtures referenced by these demo orders a current PM window so the seeded
+  // scan/verify flows are usable out of the box.
+  const usedSns = new Set()
+  for (const request of requests) {
+    const sns = [
+      ...(request.items || []),
+      ...(request.returnedItems || []),
+      ...(request.scannedIssue || []),
+      ...(request.maintenanceSns || []),
+      ...(request.breakdownItems || []).map((item) => item.sn),
+      ...(request.scanMatches || []).flatMap((match) => [match.sn, match.planSn]),
+    ]
+    for (const sn of sns) {
+      if (sn) usedSns.add(String(sn))
+    }
+  }
+  for (const fixture of fixtures) {
+    if (!usedSns.has(String(fixture.sn))) continue
+    fixture.pmStartDate = dayOffset(-30)
+    fixture.pmDueDate = dayOffset(60)
+  }
+
+  // Keep the demo fixtures consistent with the seeded order state so the
+  // Order-side Maintenance-done action can be exercised without extra setup.
+  const awaitingRepair = new Set(
+    requests.filter((request) => request.maintenancePending).flatMap((request) => request.maintenanceSns || []),
+  )
+  const repairFinished = new Set(
+    requests.filter((request) => request.maintenanceCompletedAt).flatMap((request) => request.maintenanceSns || []),
+  )
+  for (const fixture of fixtures) {
+    const sn = String(fixture.sn)
+    const nextStatus = awaitingRepair.has(sn)
+      ? 'Maintenance'
+      : repairFinished.has(sn)
+        ? 'In Stock'
+        : ''
+    if (!nextStatus) continue
+    fixture.status = nextStatus
+    fixture.usage = {
+      ...fixture.usage,
+      current: 0,
+      usedLine: '',
+      inUseAt: '',
+      currentModel: '',
+      changeModel: '',
+    }
+    fixture.pmDate = ''
+    fixture.pmRunId = ''
+  }
+
+  return requests
+}
+
 export function createMockDb() {
+  const users = buildUsers()
   const fixtures = buildFixtures()
   const fixtureLists = buildFixtureLists(fixtures)
 
   return {
-    users: buildUsers(),
+    users,
     fixtureLists,
     fixtures,
     storages: MOCK_STORAGES.map((item) => ({ ...item })),
@@ -421,7 +802,7 @@ export function createMockDb() {
       a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }),
     ),
     machines: buildMachines(fixtures),
-    requests: [],
+    requests: buildRequests(fixtures, users),
     history: buildHistory(fixtures),
     seq: 0,
   }
