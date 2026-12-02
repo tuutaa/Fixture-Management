@@ -55,6 +55,10 @@ export default function RequestPage({ user }) {
   const toast = useToast()
   const [form, setForm] = useState(EMPTY_FORM)
   const [options, setOptions] = useState({ lines: [], models: [], machines: [] })
+  const [reqEmpId, setReqEmpId] = useState('')
+  const [reqName, setReqName] = useState('')
+  const [reqLastName, setReqLastName] = useState('')
+  const [reqUserLoading, setReqUserLoading] = useState(false)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [slots, setSlots] = useState([])
@@ -116,6 +120,32 @@ export default function RequestPage({ user }) {
     loadOptions()
   }, [loadOptions])
 
+  useEffect(() => {
+    const empId = reqEmpId.trim()
+    if (!empId) {
+      setReqName('')
+      setReqLastName('')
+      return
+    }
+    let cancelled = false
+    setReqUserLoading(true)
+    api.fan2Employee(empId)
+      .then((data) => {
+        if (cancelled) return
+        setReqName(data?.user?.name || '')
+        setReqLastName(data?.user?.lastname || '')
+      })
+      .catch(() => {
+        if (cancelled) return
+        setReqName('')
+        setReqLastName('')
+      })
+      .finally(() => {
+        if (!cancelled) setReqUserLoading(false)
+      })
+    return () => { cancelled = true }
+  }, [reqEmpId])
+
   const lineOptions = useMemo(
     () => [...new Set(options.lines)].map((line) => ({ value: line, label: line })),
     [options.lines],
@@ -170,6 +200,10 @@ export default function RequestPage({ user }) {
 
   const submit = async (event) => {
     event.preventDefault()
+    if (!reqEmpId.trim()) {
+      toast.error(t('กรุณากรอก Emp ID ของผู้ขอ', 'Please enter requester Emp ID'))
+      return
+    }
     if (isModelSwap && !form.line) {
       toast.error(t('กรุณาระบุ Line', 'Please specify a line'))
       return
@@ -205,7 +239,10 @@ export default function RequestPage({ user }) {
     }
     setBusy(true)
     try {
-      const payload = { ...form, user }
+      const requestUser = reqEmpId
+        ? { userId: reqEmpId, empId: reqEmpId, name: reqName, lastName: reqLastName }
+        : user
+      const payload = { ...form, user: requestUser }
       delete payload.slot
       if (isChangeModel) {
         payload.changeBy = isChangeByMachine ? 'machine' : 'line'
@@ -354,6 +391,41 @@ export default function RequestPage({ user }) {
               </div>
             </section>
           ) : null}
+
+          <section>
+            <SectionHeader
+              title={t('ผู้ขอ (Requester)', 'Requester')}
+              description={t('กรอก Emp ID เพื่อดึงชื่อ-สกุลจาก DB', 'Enter Emp ID to auto-fill name from DB')}
+              className="mb-3"
+            />
+            <div className="grid gap-3 sm:grid-cols-3">
+              <FormField label={t('Emp ID', 'Emp ID')} required>
+                <Input
+                  className="font-mono"
+                  value={reqEmpId}
+                  onChange={(e) => setReqEmpId(e.target.value)}
+                  placeholder={t('เช่น 86041612', 'e.g. 86041612')}
+                />
+              </FormField>
+              <FormField label={t('ชื่อ', 'Name')}>
+                <Input
+                  value={reqName}
+                  readOnly
+                  disabled
+                  className="cursor-not-allowed bg-slate-100 text-slate-500"
+                  placeholder={reqUserLoading ? t('กำลังโหลด…', 'Loading…') : ''}
+                />
+              </FormField>
+              <FormField label={t('นามสกุล', 'Last name')}>
+                <Input
+                  value={reqLastName}
+                  readOnly
+                  disabled
+                  className="cursor-not-allowed bg-slate-100 text-slate-500"
+                />
+              </FormField>
+            </div>
+          </section>
 
           {isModelSwap ? (
             <section className="border-t border-slate-100 pt-5">

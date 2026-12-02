@@ -28,7 +28,7 @@ const matchForItem = (item, matches) => matches.find((match) => {
     && (normKey(match.planSn) === normKey(item.sn) || normKey(match.sn) === normKey(item.sn))
 })
 
-const itemMatched = (item, matches) => Boolean(matchForItem(item, matches))
+const itemMatched = (item, matches) => Boolean(item.reused) || Boolean(matchForItem(item, matches))
 
 const isModelSwap = (request) => /change\s*model/i.test(String(request?.type || ''))
 const isBreakdown = (request) => /breakdown/i.test(String(request?.type || ''))
@@ -78,7 +78,11 @@ const MatchList = ({ title, icon: Icon, items, matches, emptyText, t }) => {
                     <td className="w-8 px-1 py-1.5 text-[10px] font-bold opacity-60">{index + 1}</td>
                     <td className="whitespace-nowrap px-1 py-1.5 font-mono text-[11px] font-bold">
                       {item.sn}
-                      {scannedSn ? (
+                      {item.reused ? (
+                        <span className="mt-0.5 block font-sans text-[9px] font-bold text-emerald-600">
+                          {t('จ่ายตัวเดิมแล้ว (In Use) — ไม่ต้องคืน', 'Reused from issue (In Use) — no return needed')}
+                        </span>
+                      ) : scannedSn ? (
                         <span className="mt-0.5 block font-sans text-[9px] font-bold opacity-70">
                           {t('สแกน', 'scanned')}: {scannedSn}
                         </span>
@@ -108,7 +112,7 @@ const ApprovalRow = ({ done, title, caption }) => (
   </div>
 )
 
-export default function OrderScanModal({ open, request, user, phase = 'issue', onClose, onDone, onVerify }) {
+export default function OrderScanModal({ open, request, user, phase = 'issue', onClose, onDone, onVerify, onProgress }) {
   const toast = useToast()
   const { t, requestType } = useLabels()
   const sm = useServerMessage()
@@ -119,11 +123,18 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
   const [plan, setPlan] = useState([])
   const [planLoading, setPlanLoading] = useState(false)
   const [sn, setSn] = useState('')
+  const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [resetting, setResetting] = useState(false)
   const [error, setError] = useState('')
   const [lastResult, setLastResult] = useState(null)
+  // Two-person sign-off credentials (verify/return phase only).
+  const [reqEmpId, setReqEmpId] = useState('')
+  const [reqPass, setReqPass] = useState('')
+  const [techEmpId, setTechEmpId] = useState('')
+  const [techPass, setTechPass] = useState('')
+  const [wantsMaintenance, setWantsMaintenance] = useState(false)
 
   useEffect(() => {
     if (!open || !request) return
@@ -133,6 +144,11 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
     setLastResult(null)
     setResetting(false)
     setPlan([])
+    setReqEmpId(request?.requestInfo?.empId || '')
+    setReqPass('')
+    setTechEmpId(request?.acceptInfo?.empId || request?.issueInfo?.empId || '')
+    setTechPass('')
+    setWantsMaintenance(false)
   }, [open, request, phase])
 
   useEffect(() => {
@@ -145,6 +161,7 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
 
   useEffect(() => {
     if (!open || !request) return undefined
+    setReason('')
     let cancelled = false
     setPlanLoading(true)
     api.scanPlan(request.request_id)
@@ -170,6 +187,14 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
     [current, action],
   )
   const hasFallback = plan.some((item) => item.fallback)
+  // Reused (same-unit) returns stay In Use, so there is nothing to send to
+  // Maintenance in that case — the option is disabled to avoid a dead-end.
+  const hasReturnableItem = plan.some((item) => !item.reused)
+
+  useEffect(() => {
+    if (!hasReturnableItem) setWantsMaintenance(false)
+  }, [hasReturnableItem])
+
   const isMatched = (item) => itemMatched(item, matches)
   const matchedCount = plan.length > 0
     ? plan.filter(isMatched).length
@@ -179,24 +204,17 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
 
   const actor = String(user?.userId || user?.empId || '').toLowerCase()
   const requestorId = String(current?.requestInfo?.empId || '').toLowerCase()
-  const techId = String(current?.acceptInfo?.empId || current?.issueInfo?.empId || '').toLowerCase()
   const isRequester = Boolean(requestorId && requestorId === actor)
-  const isAssignee = Boolean(techId && techId === actor)
-  // All barcode scanning in Order (issue and return) belongs to the assigned technician.
-  const canScan = isAssignee
-  const canConfirm = isReturn ? (isRequester || isAssignee) : isAssignee
+  // Anyone can scan/confirm — Verify proves identity via the Emp ID + password
+  // pair entered for each signer instead of a logged-in session.
+  const canScan = true
+  const canConfirm = true
 
   const approvals = current?.returnApprovals || []
   const hasApproval = (role) => approvals.some((item) => item.role === role)
-  const allApproved = hasApproval('requester') && hasApproval('assignee')
-  const myRole = isReturn ? (isRequester ? 'requester' : isAssignee ? 'assignee' : null) : null
-  const alreadyApproved = Boolean(myRole && hasApproval(myRole))
-  const pendingCount = (hasApproval('requester') ? 0 : 1) + (hasApproval('assignee') ? 0 : 1)
 
   const scan = async () => {
     const value = sn.trim().toUpperCase()
-    // Clear on every Enter so the next scan can be typed immediately.
-    setSn('')
     if (!canScan) {
       setError(t('เฉพาะช่างที่รับงานนี้เท่านั้นที่สแกนได้', 'Only the assigned technician can scan this job'))
       return
@@ -205,14 +223,21 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
       setError(t('กรุณาสแกน Serial Number', 'Please scan a serial number'))
       return
     }
+    if (!isReturn && !reason.trim()) {
+      setError(t('กรุณากรอก Action — ระบุว่าซ่อม / เปลี่ยนอะไรก่อนสแกนจ่าย', 'Please enter the Action — what was repaired/changed — before scanning'))
+      return
+    }
+    // Clear on every Enter so the next scan can be typed immediately.
+    setSn('')
     setBusy(true)
     setError('')
     setLastResult(null)
     try {
-      const data = await api.scanRequest(current.request_id, value, user, action)
+      const data = await api.scanRequest(current.request_id, value, user, action, reason)
       setCurrent(data.request)
       setLastResult({ sn: value, message: data.message })
       toast.success(sm(data.message))
+      onProgress?.()
     } catch (err) {
       setError(sm(err.message))
     } finally {
@@ -241,19 +266,34 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
   }
 
   const confirm = async () => {
-    if (!canConfirm || !allMatched || alreadyApproved) return
+    if (!canConfirm || !allMatched) return
+    if (!isReturn && !reason.trim()) {
+      setError(t('กรุณากรอก Action — ระบุว่าซ่อม / เปลี่ยนอะไรก่อนยืนยัน', 'Please enter the Action — what was repaired/changed — before confirming'))
+      return
+    }
     setConfirming(true)
     setError('')
     try {
       if (isReturn) {
-        const payload = onVerify
-          ? await onVerify(current)
-          : await api.verifyRequest(current.request_id, user)
+        // Verify needs two people, each proving identity with Emp ID + password.
+        if (!reqEmpId.trim() || !reqPass || !techEmpId.trim() || !techPass) {
+          setError(t('กรุณากรอก Emp ID และรหัสผ่านทั้งผู้ขอและช่าง', 'Please enter Emp ID and password for both requester and technician'))
+          return
+        }
+        if (reqEmpId.trim().toLowerCase() === techEmpId.trim().toLowerCase()) {
+          setError(t('ผู้ขอและช่างต้องเป็นคนละคน (Emp ID ต่างกัน)', 'Requester and technician must be different people (different Emp ID)'))
+          return
+        }
+        const payload = await onVerify?.(current, {
+          requester: { empId: reqEmpId.trim(), pass: reqPass },
+          assignee: { empId: techEmpId.trim(), pass: techPass },
+          maintenance: wantsMaintenance,
+        })
         if (payload === false) return
         if (payload?.request) setCurrent(payload.request)
-        toast.success(sm(payload?.message || t('บันทึกการยืนยันแล้ว', 'Confirmation recorded')))
+        toast.success(sm(payload?.message || t('ยืนยันปิดงานแล้ว', 'Job verified and closed')))
       } else {
-        const data = await api.confirmScan(current.request_id, user)
+        const data = await api.confirmScan(current.request_id, user, reason)
         toast.success(sm(data.message))
         onDone?.()
       }
@@ -268,25 +308,16 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
   const actorLabel = personLabel(current?.acceptInfo || current?.issueInfo)
 
   const footerText = () => {
-    if (!canConfirm) {
-      return isReturn
-        ? t('เฉพาะผู้ขอหรือช่างที่รับงานเท่านั้นที่ยืนยันได้', 'Only the requester or assignee can confirm')
-        : t('เฉพาะช่างที่รับงานนี้เท่านั้นที่ยืนยันได้', 'Only the assigned technician can confirm')
-    }
     if (planLoading) return t('กำลังคำนวณรายการ Fixture…', 'Calculating fixture list…')
     if (!allMatched) {
-      return isReturn && isRequester
-        ? t(`รอช่างสแกนคืน — ตรงแล้ว ${matchedCount}/${total}`, `Waiting for technician return scan — ${matchedCount}/${total} matched`)
+      return isReturn
+        ? t(`รอสแกนคืนให้ครบ — ตรงแล้ว ${matchedCount}/${total}`, `Waiting for return scans — ${matchedCount}/${total} matched`)
         : t(`สแกนตรงแล้ว ${matchedCount}/${total}`, `Matched ${matchedCount}/${total}`)
     }
     if (!isReturn) {
-      return t('✅ ตรงครบ — กดตกลงเพื่ออัปเดตสถานะ (รอเจ้าของคำขอ Verify)', '✅ All matched — press Confirm to update statuses (waiting for requester to verify)')
+      return t('✅ ตรงครบ — กดตกลงเพื่ออัปเดตสถานะ', '✅ All matched — press Confirm to update statuses')
     }
-    if (allApproved) return t('✅ ยืนยันครบ 2 คน', '✅ Both confirmations recorded')
-    if (alreadyApproved) return t('✅ ยืนยันของคุณแล้ว — รออีก 1 คน', '✅ Your confirmation is recorded — waiting for the other person')
-    return isRequester
-      ? t(`✅ ช่างสแกนคืนครบ ${matchedCount}/${total} — กรุณายืนยัน`, `✅ Technician scanned all ${matchedCount}/${total} — please confirm`)
-      : t(`✅ สแกนคืนครบ ${matchedCount}/${total} — รอยืนยันอีก ${pendingCount} คน`, `✅ All ${matchedCount}/${total} returned — waiting for ${pendingCount} confirmation(s)`)
+    return t('สแกนคืนครบ — กรอก Emp ID/รหัสผ่าน 2 คน แล้วกดยืนยันปิดงาน', 'All returned — enter both Emp IDs/passwords then confirm to close')
   }
 
   return (
@@ -309,14 +340,12 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
             variant="success"
             size="sm"
             onClick={confirm}
-            disabled={!canConfirm || !allMatched || planLoading || confirming || resetting || (isReturn && alreadyApproved)}
+            disabled={!canConfirm || !allMatched || planLoading || confirming || resetting}
           >
             {confirming
               ? t('กำลังอัปเดต…', 'Updating…')
               : isReturn
-                ? myRole === 'requester'
-                  ? t('ยืนยัน (ผู้ขอ)', 'Confirm (requester)')
-                  : t('ยืนยันรับคืน', 'Confirm return')
+                ? t('ยืนยันปิดงาน', 'Confirm & close')
                 : t('ตกลง', 'Confirm')}
           </Button>
         </div>
@@ -379,8 +408,8 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
               </div>
             </div>
           ) : (
-            <div className="space-y-2 rounded-2xl border border-blue-200 bg-blue-50/40 p-3">
-              <p className="text-[10px] font-black uppercase tracking-[0.14em] text-blue-600">
+            <div className={`space-y-2 rounded-2xl border p-3 ${isReturn ? 'border-emerald-200 bg-emerald-50/40' : 'border-blue-200 bg-blue-50/40'}`}>
+              <p className={`text-[10px] font-black uppercase tracking-[0.14em] ${isReturn ? 'text-emerald-600' : 'text-blue-600'}`}>
                 {isReturn
                   ? isBreakdown(current)
                     ? t('Breakdown — สแกน SN ตัวเสียที่ระบุในคำขอเท่านั้น (SN เต็ม)', 'Breakdown — scan only the broken SN listed in this request (full SN)')
@@ -392,17 +421,18 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
               <div className="flex gap-2">
                 <Input
                   ref={snRef}
-                  className="font-mono"
+                  className={`font-mono ${isReturn ? 'border-emerald-300 bg-emerald-50/60 focus:border-emerald-500 focus:bg-white focus:ring-emerald-500/10' : ''}`}
                   value={sn}
                   onChange={(event) => setSn(event.target.value)}
                   onKeyDown={(event) => { if (event.key === 'Enter' && !busy) scan() }}
                   placeholder={t('สแกน / พิมพ์ Serial Number แล้วกด Enter', 'Scan / type the serial number then press Enter')}
                   autoFocus
                 />
-                <Button size="sm" variant="primary" onClick={scan} disabled={busy || resetting}>
+                <Button size="sm" variant={isReturn ? 'success' : 'primary'} onClick={scan} disabled={busy || resetting}>
                   {busy ? '…' : t('สแกน', 'Scan')}
                 </Button>
               </div>
+
               {error ? (
                 <p className="flex items-center gap-1.5 rounded-xl bg-red-50 px-2 py-1.5 text-[11px] font-semibold text-red-600">
                   <AlertCircle className="h-3.5 w-3.5 shrink-0" /> {error}
@@ -461,23 +491,108 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
             />
           )}
 
+          {!isReturn ? (
+            <div className="space-y-1">
+              <p className="text-[9px] font-black uppercase tracking-[0.14em] text-slate-400">
+                {t('Action', 'Action')} <span className="text-rose-500">*</span>
+              </p>
+              <textarea
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[13px] font-medium text-slate-700 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                rows={3}
+                value={reason}
+                onChange={(event) => setReason(event.target.value)}
+                placeholder={t('ระบุว่าซ่อม / เปลี่ยนอะไร (จำเป็นก่อนสแกนจ่าย)', 'What was repaired/changed (required before issuing)')}
+              />
+            </div>
+          ) : null}
+
           {isReturn ? (
-            <div className="space-y-2 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-3">
+            <div className="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-3">
               <p className="text-[10px] font-black uppercase tracking-[0.14em] text-emerald-700">
-                {t('ตรวจสอบรับคืน 2 คน — ช่างสแกน / ผู้ขอยืนยัน (ไม่ต้องใช้รหัสผ่าน)', 'Two-person return check — technician scans / requester confirms (no password)')}
+                {t('ยืนยันปิดงานด้วย Emp ID + รหัสผ่าน 2 คน', 'Two-person sign-off with Emp ID + password')}
               </p>
               <div className="grid gap-2 sm:grid-cols-2">
                 <ApprovalRow
                   done={hasApproval('requester')}
                   title={t('ผู้ขอ (Request)', 'Requester')}
-                  caption={`${t('ยืนยัน', 'Confirm')} · ${personLabel(current?.requestInfo)}`}
+                  caption={personLabel(current?.requestInfo)}
                 />
                 <ApprovalRow
                   done={hasApproval('assignee')}
-                  title={t('ช่างที่รับงาน (Assignee)', 'Assignee')}
-                  caption={`${t('สแกน + ยืนยัน', 'Scan + confirm')} · ${personLabel(current?.acceptInfo || current?.issueInfo)}`}
+                  title={t('ช่าง (Technician)', 'Technician')}
+                  caption={personLabel(current?.acceptInfo || current?.issueInfo)}
                 />
               </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-white p-3">
+                  <p className="text-[10px] font-black uppercase tracking-[0.14em] text-slate-600">
+                    {t('ผู้ขอ (Requester)', 'Requester')}
+                  </p>
+                  <div className="space-y-1.5">
+                    <p className="text-[9px] font-black uppercase tracking-[0.14em] text-slate-500">{t('Emp ID', 'Emp ID')}</p>
+                    <Input
+                      value={reqEmpId}
+                      onChange={(event) => setReqEmpId(event.target.value)}
+                      placeholder={t('Emp ID ผู้ขอ', 'Requester Emp ID')}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <p className="text-[9px] font-black uppercase tracking-[0.14em] text-slate-500">{t('รหัสผ่าน', 'Password')}</p>
+                    <Input
+                      type="password"
+                      value={reqPass}
+                      onChange={(event) => setReqPass(event.target.value)}
+                      placeholder={t('รหัสผ่าน', 'Password')}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-white p-3">
+                  <p className="text-[10px] font-black uppercase tracking-[0.14em] text-slate-600">
+                    {t('ช่าง (Technician)', 'Technician')}
+                  </p>
+                  <div className="space-y-1.5">
+                    <p className="text-[9px] font-black uppercase tracking-[0.14em] text-slate-500">{t('Emp ID', 'Emp ID')}</p>
+                    <Input
+                      value={techEmpId}
+                      onChange={(event) => setTechEmpId(event.target.value)}
+                      placeholder={t('Emp ID ช่าง', 'Technician Emp ID')}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <p className="text-[9px] font-black uppercase tracking-[0.14em] text-slate-500">{t('รหัสผ่าน', 'Password')}</p>
+                    <Input
+                      type="password"
+                      value={techPass}
+                      onChange={(event) => setTechPass(event.target.value)}
+                      placeholder={t('รหัสผ่าน', 'Password')}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <label className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-[11px] font-semibold ${
+                hasReturnableItem
+                  ? 'border-orange-200 bg-white text-slate-700'
+                  : 'border-slate-200 bg-slate-50 text-slate-400'
+              }`}>
+                <input
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4"
+                  checked={wantsMaintenance && hasReturnableItem}
+                  disabled={!hasReturnableItem}
+                  onChange={(event) => setWantsMaintenance(event.target.checked)}
+                />
+                <span>
+                  {t('ส่ง Fixture ที่รับคืนเข้าซ่อมบำรุง (Maintenance)', 'Send returned fixtures to Maintenance')}
+                  <span className="block text-[10px] font-medium text-slate-400">
+                    {hasReturnableItem
+                      ? t('ถ้าเลือก งานจะยังไม่ปิดจนกว่าจะ Verify Maintenance เสร็จและผู้ขอยืนยันอีกครั้ง', 'If ticked, the order stays open until Maintenance is verified and the requester signs again')
+                      : t('ไม่มี Fixture ที่ต้องส่งซ่อม (จ่ายตัวเดิมแล้ว) — ติ๊กไม่ได้ และงานจะปิดทันที', 'No fixture to send to Maintenance (same unit reused) — cannot tick, the order closes right away')}
+                  </span>
+                </span>
+              </label>
             </div>
           ) : null}
         </div>

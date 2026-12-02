@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ArrowRight,
   CheckCircle2,
@@ -19,7 +19,6 @@ import {
   Spinner,
 } from '../components/ui/Card'
 import Button from '../components/ui/Button'
-import ConfirmDialog from '../components/ui/ConfirmDialog'
 import Modal from '../components/ui/Modal'
 import { Input } from '../components/ui/Field'
 import { useToast } from '../components/ui/Toast'
@@ -65,12 +64,6 @@ const personLabel = (person) => {
   if (!person) return '-'
   const name = [person.name, person.lastname].filter(Boolean).join(' ').trim()
   return name || person.empId || '-'
-}
-
-const isRequesterOf = (request, user) => {
-  const actor = String(user?.userId || user?.empId || '').trim().toLowerCase()
-  const requester = String(request?.requestInfo?.empId || '').trim().toLowerCase()
-  return Boolean(actor && actor === requester)
 }
 
 const InfoRow = ({ label, children }) => (
@@ -290,10 +283,14 @@ export default function OrderPage({ user }) {
   const [filter, setFilter] = useState('')
   const [detail, setDetail] = useState(null)
   const [acceptModal, setAcceptModal] = useState(null)
+  const [acceptEmpId, setAcceptEmpId] = useState('')
   const [acceptPassword, setAcceptPassword] = useState('')
+  const [acceptName, setAcceptName] = useState('')
   const [acceptBusy, setAcceptBusy] = useState(false)
   const [actionModal, setActionModal] = useState(null)
+  const [actionEmpId, setActionEmpId] = useState('')
   const [actionPassword, setActionPassword] = useState('')
+  const [actionName, setActionName] = useState('')
   const [actionBusy, setActionBusy] = useState(false)
   const [scanRequest, setScanRequest] = useState(null)
   const [scanPhase, setScanPhase] = useState('issue')
@@ -304,8 +301,12 @@ export default function OrderPage({ user }) {
   const [compareLoading, setCompareLoading] = useState(false)
   const [compareError, setCompareError] = useState('')
   const [busyId, setBusyId] = useState('')
-  const [maintenancePrompt, setMaintenancePrompt] = useState(null)
-  const maintenanceResolver = useRef(null)
+  // Final (requester) verify after Maintenance — Emp ID + password prompt.
+  const [finalModal, setFinalModal] = useState(null)
+  const [finalEmpId, setFinalEmpId] = useState('')
+  const [finalPass, setFinalPass] = useState('')
+  const [finalName, setFinalName] = useState('')
+  const [finalBusy, setFinalBusy] = useState(false)
   const { t, ui, requestStatus, requestType } = useLabels()
   const sm = useServerMessage()
 
@@ -370,31 +371,38 @@ export default function OrderPage({ user }) {
   }
   const closeAcceptModal = () => {
     setAcceptModal(null)
+    setAcceptEmpId('')
     setAcceptPassword('')
+    setAcceptName('')
   }
 
   const openActionModal = (request, action) => {
     setActionModal({ request, action })
+    setActionEmpId('')
     setActionPassword('')
+    setActionName('')
   }
   const closeActionModal = () => {
     setActionModal(null)
+    setActionEmpId('')
     setActionPassword('')
+    setActionName('')
   }
 
   const handleAccept = async (request) => {
-    if (!acceptPassword) {
-      toast.error(t('กรุณากรอกรหัสผ่าน', 'Please enter the password'))
+    if (!acceptEmpId || !acceptPassword) {
+      toast.error(t('กรุณากรอก Emp ID และรหัสผ่าน', 'Please enter Emp ID and password'))
       return
     }
     setAcceptBusy(true)
     try {
-      const loginRes = await api.login({ empId: user?.userId || user?.empId, pass: acceptPassword })
+      const loginRes = await api.login({ empId: acceptEmpId, pass: acceptPassword })
       if (!loginRes?.success) {
-        toast.error(t('รหัสผ่านไม่ถูกต้อง', 'Incorrect password'))
+        toast.error(t('Emp ID หรือรหัสผ่านไม่ถูกต้อง', 'Incorrect Emp ID or password'))
         return
       }
-      await api.acceptRequest(request.request_id, user)
+      setAcceptName(loginRes.name ? `${loginRes.name} ${loginRes.lastName || ''}`.trim() : acceptEmpId)
+      await api.acceptRequest(request.request_id, { ...user, userId: loginRes.userId, name: loginRes.name, lastName: loginRes.lastName })
       toast.success(t('รับงานสำเร็จ', 'Accepted successfully'))
       closeAcceptModal()
       await reloadRows()
@@ -405,10 +413,10 @@ export default function OrderPage({ user }) {
     }
   }
 
-  const handleHold = async (request) => {
+  const handleHold = async (request, actingUser) => {
     setBusyId(request.request_id)
     try {
-      await api.holdRequest(request.request_id, user)
+      await api.holdRequest(request.request_id, actingUser || user)
       toast.success(t('Hold สำเร็จ', 'Hold successful'))
       await reloadRows()
       return true
@@ -420,10 +428,10 @@ export default function OrderPage({ user }) {
     }
   }
 
-  const handleReject = async (request) => {
+  const handleReject = async (request, actingUser) => {
     setBusyId(request.request_id)
     try {
-      await api.rejectRequest(request.request_id, user)
+      await api.rejectRequest(request.request_id, actingUser || user)
       toast.success(t('Reject สำเร็จ', 'Reject successful'))
       await reloadRows()
       return true
@@ -453,56 +461,114 @@ export default function OrderPage({ user }) {
   }
 
   // Maintenance OK only clears the technician side. The requester must come
-  // back and press Verify before the order closes and history is finalised.
-  const runFinalVerify = async (request) => {
-    const payload = await runVerify(request, { finalApproval: true })
+  // back and verify again before the order closes and history is finalised.
+  const runFinalVerify = async (request, actingUser) => {
+    const payload = await runVerify(request, { finalApproval: true, requester: actingUser })
     if (payload) toast.success(sm(payload.message))
+    return payload
   }
 
-  // The return scan finishes with a question: send these SNs to Maintenance or
-  // keep the old In Stock close. OrderScanModal awaits the returned promise.
-  const handleVerify = (request) => new Promise((resolve) => {
+  // Verify closes the job with two people, each proving identity with Emp ID +
+  // password. No login/session required — guests can complete the sign-off too.
+  const handleVerify = async (request, creds = {}) => {
     if (request?.maintenancePending) {
-      resolve(false)
-      return
+      toast.error(t('รอ Maintenance เสร็จก่อน แล้วผู้ขอ Verify ปิดงาน', 'Wait for Maintenance to finish, then the requester verifies to close'))
+      return false
     }
-    maintenanceResolver.current = resolve
-    setMaintenancePrompt(request)
-  })
+    const requesterEmpId = String(creds.requester?.empId || '').trim()
+    const assigneeEmpId = String(creds.assignee?.empId || '').trim()
+    let reqLogin
+    try {
+      reqLogin = await api.login({ empId: requesterEmpId, pass: creds.requester?.pass })
+    } catch (err) {
+      toast.error(`${t('ผู้ขอ', 'Requester')}: ${sm(err.message)}`)
+      return false
+    }
+    let techLogin
+    try {
+      techLogin = await api.login({ empId: assigneeEmpId, pass: creds.assignee?.pass })
+    } catch (err) {
+      toast.error(`${t('ช่าง', 'Technician')}: ${sm(err.message)}`)
+      return false
+    }
+    const requesterUser = {
+      userId: reqLogin?.userId || requesterEmpId,
+      empId: reqLogin?.userId || requesterEmpId,
+      name: reqLogin?.name || '',
+      lastName: reqLogin?.lastName || '',
+    }
+    const assigneeUser = {
+      userId: techLogin?.userId || assigneeEmpId,
+      empId: techLogin?.userId || assigneeEmpId,
+      name: techLogin?.name || '',
+      lastName: techLogin?.lastName || '',
+    }
+    return runVerify(request, {
+      maintenance: Boolean(creds.maintenance),
+      requester: requesterUser,
+      assignee: assigneeUser,
+    })
+  }
 
-  const chooseMaintenance = async (wantsMaintenance) => {
-    const request = maintenancePrompt
-    const resolve = maintenanceResolver.current
-    setMaintenancePrompt(null)
-    maintenanceResolver.current = null
-    if (!request) {
-      resolve?.(false)
+  const openFinalVerify = (request) => {
+    setFinalModal(request)
+    setFinalEmpId(request?.requestInfo?.empId || '')
+    setFinalPass('')
+    setFinalName('')
+  }
+  const closeFinalVerify = () => {
+    setFinalModal(null)
+    setFinalEmpId('')
+    setFinalPass('')
+    setFinalName('')
+  }
+  const confirmFinalVerify = async () => {
+    if (!finalModal) return
+    if (!finalEmpId.trim() || !finalPass) {
+      toast.error(t('กรุณากรอก Emp ID และรหัสผ่านของผู้ขอ', 'Please enter the requester Emp ID and password'))
       return
     }
-    const payload = await runVerify(request, { maintenance: wantsMaintenance })
-    resolve?.(payload)
+    setFinalBusy(true)
+    try {
+      const loginRes = await api.login({ empId: finalEmpId.trim(), pass: finalPass })
+      setFinalName(loginRes?.name ? `${loginRes.name} ${loginRes.lastName || ''}`.trim() : finalEmpId.trim())
+      const actingUser = {
+        userId: loginRes?.userId || finalEmpId.trim(),
+        empId: loginRes?.userId || finalEmpId.trim(),
+        name: loginRes?.name || '',
+        lastName: loginRes?.lastName || '',
+      }
+      const payload = await runFinalVerify(finalModal, actingUser)
+      if (payload) closeFinalVerify()
+    } catch (err) {
+      toast.error(sm(err.message))
+    } finally {
+      setFinalBusy(false)
+    }
   }
 
   const confirmAction = async () => {
     if (!actionModal) return
-    if (!actionPassword) {
-      toast.error(t('กรุณากรอกรหัสผ่าน', 'Please enter the password'))
+    if (!actionEmpId || !actionPassword) {
+      toast.error(t('กรุณากรอก Emp ID และรหัสผ่าน', 'Please enter Emp ID and password'))
       return
     }
     setActionBusy(true)
     try {
-      const loginRes = await api.login({ empId: user?.userId || user?.empId, pass: actionPassword })
+      const loginRes = await api.login({ empId: actionEmpId, pass: actionPassword })
       if (!loginRes?.success) {
-        toast.error(t('รหัสผ่านไม่ถูกต้อง', 'Incorrect password'))
+        toast.error(t('Emp ID หรือรหัสผ่านไม่ถูกต้อง', 'Incorrect Emp ID or password'))
         return
       }
+      setActionName(loginRes.name ? `${loginRes.name} ${loginRes.lastName || ''}`.trim() : actionEmpId)
+      const verifiedUser = { ...user, userId: loginRes.userId, name: loginRes.name, lastName: loginRes.lastName }
       const runners = {
         hold: handleHold,
         reject: handleReject,
       }
       const runner = runners[actionModal.action]
       if (!runner) return
-      const ok = await runner(actionModal.request)
+      const ok = await runner(actionModal.request, verifiedUser)
       if (ok) closeActionModal()
     } catch (err) {
       toast.error(sm(err.message))
@@ -553,11 +619,6 @@ export default function OrderPage({ user }) {
   }, [detail])
 
   const acceptModelTo = acceptModal ? resolveChangeModel(acceptModal) : ''
-  const maintenanceReturnCount = maintenancePrompt
-    ? (Array.isArray(maintenancePrompt.scanMatches)
-        ? maintenancePrompt.scanMatches.filter((item) => item.action === 'return').length
-        : 0) || maintenancePrompt.returnedItems?.length || 0
-    : 0
 
   return (
     <div className="space-y-4">
@@ -602,7 +663,7 @@ export default function OrderPage({ user }) {
             const hasApproval = (role) => approvals.some((item) => item.role === role)
             const maintenanceDone = Boolean(r.maintenanceCompletedAt)
             const waitingFinal = maintenanceDone && !r.requesterFinalApproval
-            const requesterReady = isRequesterOf(r, user)
+            const returnComplete = Boolean(r.returnDone || r.returnScanDone)
             return (
               <div
                 key={r.request_id}
@@ -669,15 +730,15 @@ export default function OrderPage({ user }) {
                     </div>
                   ) : status === 'Verify' ? (
                     <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
-                      <span className={`rounded-lg px-2 py-1 ${r.returnDone ? DONE_CHIP : PENDING_CHIP}`}>
-                        {r.returnDone ? <CheckCircle2 className="mr-1 inline h-3 w-3" /> : null}
+                      <span className={`rounded-lg px-2 py-1 transition-colors ${returnComplete ? DONE_CHIP : PENDING_CHIP}`}>
+                        {returnComplete ? <CheckCircle2 className="mr-1 inline h-3 w-3" /> : null}
                         {t('รับคืน', 'Return')} {Array.isArray(r.returnedItems) ? r.returnedItems.length : 0}
                       </span>
-                      <span className={`rounded-lg px-2 py-1 ${hasApproval('requester') ? DONE_CHIP : PENDING_CHIP}`}>
+                      <span className={`rounded-lg px-2 py-1 transition-colors ${hasApproval('requester') ? DONE_CHIP : PENDING_CHIP}`}>
                         {hasApproval('requester') ? <CheckCircle2 className="mr-1 inline h-3 w-3" /> : null}
                         {t('ผู้ขอ', 'Requester')}
                       </span>
-                      <span className={`rounded-lg px-2 py-1 ${hasApproval('assignee') ? DONE_CHIP : PENDING_CHIP}`}>
+                      <span className={`rounded-lg px-2 py-1 transition-colors ${hasApproval('assignee') ? DONE_CHIP : PENDING_CHIP}`}>
                         {hasApproval('assignee') ? <CheckCircle2 className="mr-1 inline h-3 w-3" /> : null}
                         {t('ช่าง', 'Technician')}
                       </span>
@@ -793,15 +854,13 @@ export default function OrderPage({ user }) {
                     ) : waitingFinal ? (
                       <Button
                         size="sm"
-                        variant={requesterReady ? 'success' : 'secondary'}
+                        variant="success"
                         className="h-9 flex-1"
-                        disabled={busy || !requesterReady}
-                        icon={requesterReady ? Undo2 : CheckCircle2}
-                        onClick={() => runFinalVerify(r)}
+                        disabled={busy}
+                        icon={Undo2}
+                        onClick={() => openFinalVerify(r)}
                       >
-                        {requesterReady
-                          ? t('Verify (ผู้ขอ)', 'Verify (requester)')
-                          : t('รอผู้ขอ Verify', 'Waiting for requester')}
+                        {t('Verify (ผู้ขอ)', 'Verify (requester)')}
                       </Button>
                     ) : (
                       <Button
@@ -887,6 +946,31 @@ export default function OrderPage({ user }) {
                 })}
               </div>
             </div>
+            {(() => {
+              const notes = (Array.isArray(detail.scanMatches) ? detail.scanMatches : [])
+                .filter((match) => match.action === 'issue' && match.note)
+              if (!notes.length && !detail.issueAction) return null
+              return (
+                <div className="space-y-2 rounded-2xl border border-blue-200 bg-blue-50/60 p-4">
+                  <p className="text-[11px] font-black uppercase tracking-[0.12em] text-blue-800">
+                    {t('สิ่งที่ซ่อม / Action', 'Repair action')}
+                  </p>
+                  {notes.length ? notes.map((match, index) => (
+                    <div
+                      key={`${match.sn || 'sn'}-${index}`}
+                      className="flex flex-wrap items-baseline gap-2 rounded-xl border border-blue-100 bg-white px-3 py-2 text-[11px]"
+                    >
+                      <span className="font-mono font-bold text-slate-800">{match.sn || '-'}</span>
+                      <span className="text-slate-600">{match.note || '-'}</span>
+                    </div>
+                  )) : (
+                    <p className="rounded-xl border border-blue-100 bg-white px-3 py-2 text-[11px] font-semibold text-slate-700">
+                      {detail.issueAction}
+                    </p>
+                  )}
+                </div>
+              )
+            })()}
             {isBreakdown(detail) && Array.isArray(detail.breakdownItems) && detail.breakdownItems.length > 0 ? (
               <div className="space-y-2 rounded-2xl border border-orange-200 bg-orange-50/60 p-4">
                 <p className="text-[11px] font-black text-orange-800">{requestType('Breakdown')} — {t('รายการ Fixture ที่เสีย', 'Broken fixture items')}</p>
@@ -966,6 +1050,14 @@ export default function OrderPage({ user }) {
             ) : null}
 
             <div className="space-y-2">
+              <p className="text-[9px] font-black uppercase tracking-[0.14em] text-slate-400">{t('Emp ID เพื่อยืนยันรับงาน', 'Emp ID to confirm acceptance')}</p>
+              <Input
+                value={acceptEmpId}
+                onChange={(e) => setAcceptEmpId(e.target.value)}
+                placeholder={t('Emp ID', 'Emp ID')}
+              />
+            </div>
+            <div className="space-y-2">
               <p className="text-[9px] font-black uppercase tracking-[0.14em] text-slate-400">{t('รหัสผ่านเพื่อยืนยันรับงาน', 'Password to confirm acceptance')}</p>
               <Input
                 type="password"
@@ -974,6 +1066,9 @@ export default function OrderPage({ user }) {
                 placeholder={t('รหัสผ่าน', 'Password')}
               />
             </div>
+            {acceptName ? (
+              <p className="text-[11px] font-semibold text-emerald-600">{t('ยืนยันเป็น', 'Verified as')}: {acceptName}</p>
+            ) : null}
 
             <div className="flex justify-end gap-2">
               <Button variant="secondary" size="sm" onClick={closeAcceptModal}>
@@ -1008,6 +1103,14 @@ export default function OrderPage({ user }) {
             </div>
 
             <div className="space-y-2">
+              <p className="text-[9px] font-black uppercase tracking-[0.14em] text-slate-400">{t('Emp ID เพื่อยืนยัน', 'Emp ID to confirm')}</p>
+              <Input
+                value={actionEmpId}
+                onChange={(e) => setActionEmpId(e.target.value)}
+                placeholder={t('Emp ID', 'Emp ID')}
+              />
+            </div>
+            <div className="space-y-2">
               <p className="text-[9px] font-black uppercase tracking-[0.14em] text-slate-400">{t('รหัสผ่านเพื่อยืนยัน', 'Password to confirm')}</p>
               <Input
                 type="password"
@@ -1016,6 +1119,9 @@ export default function OrderPage({ user }) {
                 placeholder={t('รหัสผ่าน', 'Password')}
               />
             </div>
+            {actionName ? (
+              <p className="text-[11px] font-semibold text-emerald-600">{t('ยืนยันเป็น', 'Verified as')}: {actionName}</p>
+            ) : null}
 
             <div className="flex justify-end gap-2">
               <Button variant="secondary" size="sm" onClick={closeActionModal}>
@@ -1034,20 +1140,56 @@ export default function OrderPage({ user }) {
         ) : null}
       </Modal>
 
-      <ConfirmDialog
-        open={Boolean(maintenancePrompt)}
-        onClose={() => chooseMaintenance(false)}
-        onConfirm={() => chooseMaintenance(true)}
-        title={t('ต้องการส่ง Fixture เข้าซ่อมบำรุงหรือไม่?', 'Send these fixtures to Maintenance?')}
-        message={t(
-          `Fixture ${maintenanceReturnCount} ตัวที่รับคืนในคำขอ ${maintenancePrompt?.request_id || '-'} จะถูกเปลี่ยนเป็น Maintenance ทั้งหมด และคำขอจะยังไม่ปิดจนกว่า Verify Maintenance เสร็จในหน้า PM & Maintenance`,
-          `All ${maintenanceReturnCount} returned fixtures in ${maintenancePrompt?.request_id || '-'} will become Maintenance. The order stays open until Maintenance is verified in PM & Maintenance.`,
-        )}
-        confirmLabel={t('ต้องการ — Maintenance', 'Yes — Maintenance')}
-        cancelLabel={t('ไม่ต้อง — คืน Stock', 'No — back to stock')}
-        tone="orange"
-        busy={Boolean(busyId)}
-      />
+      {/* Final (requester) verify after Maintenance — Emp ID + password required */}
+      <Modal
+        open={Boolean(finalModal)}
+        onClose={closeFinalVerify}
+        size="sm"
+        icon={Undo2}
+        title={t('Verify ปิดงาน (ผู้ขอ)', 'Final verify (requester)')}
+        subtitle={finalModal?.request_id || ''}
+        tone="emerald"
+      >
+        {finalModal ? (
+          <div className="space-y-4">
+            <div className="grid gap-3 rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
+              <InfoRow label={t('Line', 'Line')}>{lineLabel(finalModal)}</InfoRow>
+              <InfoRow label={t('ประเภทคำขอ', 'Request type')}>{requestType(finalModal.type)}</InfoRow>
+              <InfoRow label={t('ผู้ขอ', 'Requester')}>{personLabel(finalModal.requestInfo)}</InfoRow>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-[9px] font-black uppercase tracking-[0.14em] text-slate-400">{t('Emp ID ผู้ขอ', 'Requester Emp ID')}</p>
+              <Input
+                value={finalEmpId}
+                onChange={(event) => setFinalEmpId(event.target.value)}
+                placeholder={t('Emp ID', 'Emp ID')}
+              />
+            </div>
+            <div className="space-y-2">
+              <p className="text-[9px] font-black uppercase tracking-[0.14em] text-slate-400">{t('รหัสผ่าน', 'Password')}</p>
+              <Input
+                type="password"
+                value={finalPass}
+                onChange={(event) => setFinalPass(event.target.value)}
+                placeholder={t('รหัสผ่าน', 'Password')}
+              />
+            </div>
+            {finalName ? (
+              <p className="text-[11px] font-semibold text-emerald-600">{t('ยืนยันเป็น', 'Verified as')}: {finalName}</p>
+            ) : null}
+
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" size="sm" onClick={closeFinalVerify}>
+                {t('ยกเลิก', 'Cancel')}
+              </Button>
+              <Button variant="success" size="sm" disabled={finalBusy} onClick={confirmFinalVerify}>
+                {finalBusy ? t('กำลังปิดงาน…', 'Closing…') : t('ยืนยันปิดงาน', 'Confirm & close')}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </Modal>
 
       <OrderScanModal
         open={Boolean(scanRequest)}
@@ -1057,6 +1199,7 @@ export default function OrderPage({ user }) {
         onClose={() => setScanRequest(null)}
         onDone={reloadRows}
         onVerify={handleVerify}
+        onProgress={reloadRows}
       />
     </div>
   )

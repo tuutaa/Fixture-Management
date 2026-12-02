@@ -1,12 +1,12 @@
 import { useState } from 'react'
-import { LogOut, Menu, Wrench, X } from 'lucide-react'
+import { LogIn, LogOut, Menu, Wrench, X } from 'lucide-react'
 import { cn, initials } from '../lib/format'
 import { IS_MOCK } from '../lib/api'
 import { ALL_NAV_ITEMS, isAdminUser, isPageAllowed, NAV_GROUPS } from '../lib/navigation'
 import { useLanguage } from '../context/LanguageContext'
 import LanguageSwitcher from './LanguageSwitcher'
 
-export default function AppShell({ user, page, onNavigate, onLogout, children }) {
+export default function AppShell({ user, page, onNavigate, onLogout, onLoginClick, children }) {
   const [mobileOpen, setMobileOpen] = useState(false)
   const { t, ui } = useLanguage()
   const isAdmin = isAdminUser(user)
@@ -106,28 +106,39 @@ export default function AppShell({ user, page, onNavigate, onLogout, children })
         </nav>
 
         <div className="m-3 rounded-2xl bg-slate-50 p-3">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-[11px] font-black text-white">
-              {initials(user?.name || user?.userId || 'U')}
+          {user ? (
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-[11px] font-black text-white">
+                {initials(user?.name || user?.userId || 'U')}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-bold text-slate-800">{displayName}</p>
+                <p className="truncate text-[10px] font-medium text-slate-400">
+                  {user?.userId || '-'}
+                  {user?.dept ? ` · ${user.dept}` : ''}
+                  {isAdmin ? ` · ${t('ผู้ดูแลระบบ', 'ADMIN')}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onLogout}
+                title={t('ออกจากระบบ', 'Log out')}
+                aria-label={t('ออกจากระบบ', 'Log out')}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600"
+              >
+                <LogOut className="h-4 w-4" />
+              </button>
             </div>
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-xs font-bold text-slate-800">{displayName}</p>
-              <p className="truncate text-[10px] font-medium text-slate-400">
-                {user?.userId || '-'}
-                {user?.dept ? ` · ${user.dept}` : ''}
-                {isAdmin ? ` · ${t('ผู้ดูแลระบบ', 'ADMIN')}` : ''}
-              </p>
-            </div>
+          ) : (
             <button
               type="button"
-              onClick={onLogout}
-              title={t('ออกจากระบบ', 'Log out')}
-              aria-label={t('ออกจากระบบ', 'Log out')}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600"
+              onClick={onLoginClick}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white shadow-lg shadow-blue-200 transition-colors hover:bg-blue-700"
             >
-              <LogOut className="h-4 w-4" />
+              <LogIn className="h-4 w-4" />
+              {t('เข้าสู่ระบบ', 'Login')}
             </button>
-          </div>
+          )}
         </div>
       </aside>
 

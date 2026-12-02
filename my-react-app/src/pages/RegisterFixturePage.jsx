@@ -20,56 +20,128 @@ const STEP_OPTIONS = ['STEP1', 'STEP2', 'STEP ROTOR', 'STEP WINDING', 'TEST STEP
 
 const TYPE_OPTIONS = PROCESS_TYPES.map((option) => option.value)
 
-const PROCESS_POSITION = [
-  ['Rotor Assy', 'Stopport Impeller'],
-  ['Rotor Assy', 'Permanence yoke'],
-  ['Rotor Assy', 'Insert Rot'],
-  ['Rotor Assy', 'Stopper Yoke'],
-  ['Rotor Assy', 'Vibration rotor'],
-  ['Rotor Assy', 'Support Apply oil'],
-  ['BL Test', 'Balance rotor'],
-  ['Winding', 'Winding (Arbor)'],
-  ['Winding', 'Winding (Estate shaft )'],
-  ['Winding', 'Winding (Guard)'],
-  ['Winding', 'Winding (Tension)'],
-  ['Dipping', 'Dipping'],
-  ['Stator Test', 'DCR Test'],
-  ['Solder PWB', 'Insert stator with PWB'],
-  ['Solder PWB', 'Inspection wire'],
-  ['Solder PWB', 'Solder PWB'],
-  ['Cutting PWB', 'Cutting PWB'],
-  ['Solder PVC wire', 'Solder PVC wire'],
-  ['Apply silicone', 'Apply silicone'],
-  ['WIP Silicone', 'WIP Silicone'],
-  ['Suport Curing UV', 'Suport Curing UV'],
-  ['Frame Transfer', 'Frame Transfer'],
-  ['Stator transfer', 'Stator transfer'],
-  ["Ass'y stator with frame", "Ass'y stator with frame"],
-  ['Laser Frame', 'Laser Frame'],
-  ['Washer', 'Base support washer'],
-  ['Washer', 'Nozzle Washer'],
-  ['Fastener', 'Fastener'],
-  ['Drop Oil', 'Drop Oil'],
-  ['Sleeve', 'Base Sleeve'],
-  ['Sleeve', 'Pressing Sleeve'],
-  ['Seanlane', 'Seanlane'],
-  ['Hotmelt ', 'Hotmelt '],
-  ['Apply Glue', 'Apply Glue'],
-  ['Insert PWB', 'Insert PWB'],
-  ['Pressing Stator', 'Pressing Stator'],
-  ['Solder Pin', 'Solder Pin'],
-  ['Preesing Rotor', 'Preesing Rotor'],
-  ['Vaccum & Load Rotor', 'Base insert rotor'],
-  ['Auto Label', 'Auto Label'],
-  ['Touch Glass', 'Touch Glass'],
-  ['Wire test', 'Wire test'],
-  ['Inspection Cushion ', 'Inspection Cushion '],
-  ['Test Run/Test Current', 'Test Run/Test Current'],
-  ['Noise', 'Noise'],
-  ['Function', 'Function Test'],
-  ['Wire length inspection', 'Wire length inspection'],
-  ['AOI', 'AOI'],
-  ['Vacuum FG', 'Vacuum FG'],
+const PROCESS_OPTIONS = [
+  'Rotor Assy',
+  'Rotor Assy',
+  'Rotor Assy',
+  'Rotor Assy',
+  'Rotor Assy',
+  'Rotor Assy',
+  'BL Test',
+  'Winding',
+  'Winding',
+  'Winding',
+  'Winding',
+  'Dipping',
+  'Stator Test',
+  'Solder PWB',
+  'Solder PWB',
+  'Solder PWB',
+  'Cutting PWB',
+  'Solder PVC wire',
+  'Apply silicone',
+  'WIP Silicone',
+  'Suport Curing UV',
+  'Frame Transfer',
+  'Stator transfer',
+  "Ass'y stator with frame",
+  'Laser Frame',
+  'Washer',
+  'Washer',
+  'Fastener',
+  'Drop Oil',
+  'Sleeve',
+  'Sleeve',
+  'Seanlane',
+  'Hotmelt ',
+  'Apply Glue',
+  'Insert PWB',
+  'Pressing Stator',
+  'Solder Pin',
+  'Preesing Rotor',
+  'Vaccum & Load Rotor',
+  'Auto Label',
+  'Touch Glass',
+  'Wire test',
+  'Inspection Cushion ',
+  'Test Run/Test Current',
+  'Noise',
+  'Function',
+  'Wire length inspection',
+  'AOI',
+  'Vacuum FG',
+]
+
+const POSITION_OPTIONS = [
+  'Stopport Impeller ',
+  'Permanence yoke ',
+  'Insert Rot',
+  'Stopper Yoke',
+  'Vibration rotor',
+  'Support Apply oil ',
+  'Balance rotor',
+  'Winding (Arbor)',
+  'Winding (Estate shaft )',
+  'Winding (Guard)',
+  'Winding (Tension)',
+  'Dipping',
+  'DCR Test',
+  'Insert stator with PWB ',
+  'Inspection wire',
+  'Solder PWB',
+  'Cutting PWB',
+  'Solder PVC wire',
+  'Apply silicone',
+  'WIP Silicone',
+  'Suport Curing UV',
+  'Frame Transfer',
+  'Stator transfer',
+  "Ass'y stator with frame",
+  'Laser Frame',
+  'Base support washer',
+  'Nozzle Washer',
+  'Fastener',
+  'Drop Oil',
+  'Base Sleeve',
+  'Pressing Sleeve',
+  'Seanlane',
+  'Hotmelt ',
+  'Apply Glue',
+  'Insert PWB',
+  'Pressing Stator',
+  'Solder Pin',
+  'Preesing Rotor',
+  'Base insert rotor',
+  'Auto Label',
+  'Touch Glass',
+  'Wire test',
+  'Inspection Cushion ',
+  'Test Run/Test Current',
+  'Noise',
+  'Function Test',
+  'Wire length inspection',
+  'AOI',
+  'Vacuum FG',
+  'Fixture Base support Screw',
+  'Fixture Base Lock Metal ring ',
+  'Fixture Inspection PIN',
+  'Fixture Support Ass\'y screw ',
+  'Fixture Pressing Bearing ',
+  'Fixture Inspection metal ring',
+  'Fixture Stick Label ',
+  'Fixture Check Grade Label',
+  'Inspection PWB',
+  'Support Material',
+  'Inspection oil in frame',
+  'Touch glass',
+  'inspection rotor',
+  'Base support washer peek',
+  'Base support fastener',
+  'Stick insulator tape',
+  'Pressing hot melt in to frame',
+  'Pressing sealant',
+  'Inspection solder teminal',
+  'Pressing sleeve',
 ]
 
 const EMPTY_FORM = {
@@ -183,11 +255,8 @@ export default function RegisterFixturePage({ user }) {
     return sn.includes('-') ? sn.split('-')[0] : sn
   }, [form.sn])
 
-  const processOptions = useMemo(() => [...new Set(PROCESS_POSITION.map((p) => p[0]))], [])
-  const positionOptions = useMemo(
-    () => PROCESS_POSITION.filter((p) => p[0] === form.process).map((p) => p[1]),
-    [form.process],
-  )
+  const processOptions = useMemo(() => [...new Set(PROCESS_OPTIONS)], [])
+  const positionOptions = useMemo(() => [...new Set(POSITION_OPTIONS)], [])
 
   const addToQueue = async (event) => {
     event.preventDefault()
@@ -199,8 +268,8 @@ export default function RegisterFixturePage({ user }) {
     if (checking) return
     const line = form.line.trim()
     const model = form.model.trim()
-    if (!sn || !line || !model) {
-      toast.error(t('กรุณากรอก SN, Line และ Model', 'Please enter SN, line and model'))
+    if (!sn) {
+      toast.error(t('กรุณากรอก SN', 'Please enter SN'))
       return
     }
     if (queue.some((item) => normSn(item.sn) === sn)) {
@@ -464,10 +533,10 @@ export default function RegisterFixturePage({ user }) {
           <SectionHeader title={t('กรอกข้อมูล Fixture', 'Enter fixture information')} className="mb-5" />
           <form onSubmit={addToQueue} className="space-y-5" noValidate>
             <div className="grid gap-4 sm:grid-cols-2">
-              <FormField label={t('Line *', 'Line *')}>
+              <FormField label={t('Line', 'Line')}>
                 <SearchableSelect value={form.line} onChange={(value) => setField('line', value)} options={locations.map((l) => ({ value: l, label: l }))} placeholder={t('เลือก Line', 'Select line')} clearable />
               </FormField>
-              <FormField label={t('Model *', 'Model *')}>
+              <FormField label={t('Model', 'Model')}>
                 <SearchableSelect value={form.model} onChange={(value) => setField('model', value)} options={models.map((m) => ({ value: m, label: m }))} placeholder={t('เลือก Model', 'Select model')} clearable />
               </FormField>
               <FormField label={t('Step', 'Step')}>

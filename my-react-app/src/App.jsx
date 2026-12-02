@@ -18,6 +18,7 @@ import PMPage from './pages/PMPage'
 import RegisterFixturePage from './pages/RegisterFixturePage'
 import EditFixturePage from './pages/EditFixturePage'
 import HistoryPage from './pages/HistoryPage'
+import UsersPage from './pages/UsersPage'
 import { SESSION, UI_STATE } from './lib/constants'
 
 function readSession() {
@@ -75,13 +76,6 @@ export default function App() {
     [allowedPages, landingPage, page],
   )
 
-  const handleLogin = useCallback((session) => {
-    const nextPage = defaultPageFor(session)
-    setUser(session)
-    setPage(nextPage)
-    writePage(nextPage)
-  }, [])
-
   const handleLogout = useCallback(() => {
     clearSession()
     try {
@@ -99,7 +93,17 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }, [user])
 
-  if (!user) {
+  const [loginOpen, setLoginOpen] = useState(false)
+
+  const handleLogin = useCallback((session) => {
+    const nextPage = defaultPageFor(session)
+    setUser(session)
+    setPage(nextPage)
+    writePage(nextPage)
+    setLoginOpen(false)
+  }, [])
+
+  if (loginOpen) {
     return (
       <ToastProvider>
         <LoginPage onLogin={handleLogin} />
@@ -117,13 +121,14 @@ export default function App() {
     register: RegisterFixturePage,
     edit: EditFixturePage,
     history: HistoryPage,
+    users: UsersPage,
   }
 
   const PageComponent = pages[validPage] || DashboardPage
 
   return (
     <ToastProvider>
-      <AppShell user={user} page={validPage} onNavigate={navigate} onLogout={handleLogout}>
+      <AppShell user={user} page={validPage} onNavigate={navigate} onLogout={handleLogout} onLoginClick={() => setLoginOpen(true)}>
         <PageComponent user={user} onNavigate={navigate} />
       </AppShell>
     </ToastProvider>

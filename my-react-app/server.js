@@ -253,9 +253,11 @@ const requestSchema = new mongoose.Schema(
     requesterFinalApproval: { type: Boolean, default: false },
     requesterFinalApprovalAt: Date,
     scanMatches: {
-      type: [{ sn: String, scannedSn: String, planSn: String, planIndex: Number, action: String, position: String, process: String }],
+      type: [{ sn: String, scannedSn: String, planSn: String, planIndex: Number, action: String, position: String, process: String, note: String }],
       default: [],
     },
+    issueAction: { type: String, default: '' },
+    returnScanDone: { type: Boolean, default: false },
   },
   { versionKey: false },
 )
@@ -1064,6 +1066,26 @@ app.get(
 )
 
 app.get(
+  '/api/fan2/employee',
+  asyncRoute(async (req, res) => {
+    const empId = text(req.query.empId ?? req.query.userId)
+    if (!empId) return res.status(400).json({ success: false, message: 'Missing empId' })
+    const db = await getFan2Db()
+    const doc = await db.collection('Employee_New').findOne({ UserID: empId })
+    if (!doc) return res.status(404).json({ success: false, message: 'Employee not found' })
+    res.json({
+      success: true,
+      user: {
+        empId: text(doc.UserID),
+        name: text(doc.Name),
+        lastname: text(doc.LastName),
+        dept: text(doc.Pos),
+      },
+    })
+  }),
+)
+
+app.get(
   '/api/fan2/machines',
   asyncRoute(async (_req, res) => {
     const db = await getFan2Db()
@@ -1328,8 +1350,8 @@ app.post(
     const line = text(body.line)
     const model = text(body.model)
 
-    if (!sn || !line || !model) {
-      return res.status(400).json({ success: false, message: 'กรุณากรอก SN, Line และ Model' })
+    if (!sn) {
+      return res.status(400).json({ success: false, message: 'กรุณากรอก SN' })
     }
 
     // If Exist
@@ -1368,19 +1390,21 @@ app.post(
       pmDate: text(body.pmDate) || '',
     })
 
-    const doc = await FixtureList.findOne({ line, model })
-    if (doc) {
-      const info = (doc.fixtureInfo || []).find(
-        (item) => item.step === step && item.process === process && item.position === position,
-      )
-      if (info) {
-        if (!info.sn.includes(sn)) info.sn.push(sn)
+    if (line && model) {
+      const doc = await FixtureList.findOne({ line, model })
+      if (doc) {
+        const info = (doc.fixtureInfo || []).find(
+          (item) => item.step === step && item.process === process && item.position === position,
+        )
+        if (info) {
+          if (!info.sn.includes(sn)) info.sn.push(sn)
+        } else {
+          doc.fixtureInfo.push({ step, process, position, sn: [sn] })
+        }
+        await doc.save()
       } else {
-        doc.fixtureInfo.push({ step, process, position, sn: [sn] })
+        await FixtureList.create({ line, model, fixtureInfo: [{ step, process, position, sn: [sn] }] })
       }
-      await doc.save()
-    } else {
-      await FixtureList.create({ line, model, fixtureInfo: [{ step, process, position, sn: [sn] }] })
     }
 
     await recordHistory(
@@ -1615,6 +1639,10 @@ const scanPlanForRequest = async (request) => {
       .map((item) => ({ sn: text(item?.sn), symptom: text(item?.symptom) }))
       .filter((item) => item.sn)
     const details = await Promise.all(broken.map((item) => findFixture(item.sn)))
+    /* A broken SN that was itself issued back as the repair counts as "reused":
+     * it is already In Use on the line, so it must not be demanded again at
+     * return — it shows green in the Verify list and needs no scan. */
+    const issuedSns = new Set((request?.scannedIssue || []).map(scanKey))
     const bases = new Set()
     const issuePlan = []
     broken.forEach((item, index) => {
@@ -1637,10 +1665,47 @@ const scanPlanForRequest = async (request) => {
       symptom: item.symptom,
       action: 'return',
       strictSn: true,
+      reused: issuedSns.has(scanKey(item.sn)),
     }))
     return [...issuePlan, ...returnPlan]
   }
   return []
+}
+
+/* True when every return item in the plan is either reused (the same SN was
+ * re-issued) or has already been matched. Lets the Verify card turn its Return
+ * chip green as soon as the return scans are complete. */
+const returnPlanComplete = (plan, matches) => {
+  const returnPlan = (plan || [])
+    .map((item, index) => ({ item, index }))
+    .filter(({ item }) => item.action === 'return')
+  if (!returnPlan.length) return false
+  const returnMatches = (matches || []).filter((match) => match.action === 'return')
+  const usedIndexes = new Set(
+    returnMatches.map((match) => match.planIndex).filter((value) => Number.isInteger(value)),
+  )
+  const remaining = returnMatches
+    .filter((match) => !Number.isInteger(match.planIndex))
+    .map((match) => scanKey(match.planSn || match.sn))
+  for (const { item, index } of returnPlan) {
+    if (item.reused) continue
+    if (usedIndexes.has(index)) continue
+    const key = scanKey(item.sn)
+    const exact = remaining.indexOf(key)
+    if (exact >= 0) {
+      remaining.splice(exact, 1)
+      continue
+    }
+    const byBase = item.strictSn
+      ? -1
+      : remaining.findIndex((value) => fixtureBase(value) === fixtureBase(item.sn))
+    if (byBase >= 0) {
+      remaining.splice(byBase, 1)
+      continue
+    }
+    return false
+  }
+  return true
 }
 
 app.get(
@@ -1889,6 +1954,31 @@ app.put(
     request.status = 'Progress'
     await request.save()
 
+    // Breakdown: move the broken fixtures to In Stock immediately so they can be
+    // reused/issued right away. Maintenance decision is made later during verify.
+    if (request.type === 'Breakdown') {
+      const brokenSns = (Array.isArray(request.breakdownItems) ? request.breakdownItems : [])
+        .map((item) => text(item?.sn))
+        .filter(Boolean)
+      for (const sn of brokenSns) {
+        const fixture = await findFixture(sn)
+        if (fixture && fixture.status !== 'In Stock') {
+          await updateFixtureBySn(sn, { status: 'In Stock' })
+          await recordHistory(
+            {
+              sn,
+              request_id: request.request_id,
+              action: 'Accept (Breakdown)',
+              detail: `รับคำขอ Breakdown → ตั้งสถานะ In Stock (${request.request_id})`,
+              line: request.line,
+              model: request.currentModel,
+            },
+            req.body?.user,
+          )
+        }
+      }
+    }
+
     await recordHistory(
       {
         request_id: request.request_id,
@@ -1963,7 +2053,6 @@ const fixtureBase = (value) => scanKey(value).replace(/-\d+$/, '')
 
 const scanRequestGuard = (request, user, phase = 'issue') => {
   if (!request) return { status: 404, message: 'ไม่พบคำขอนี้' }
-  const actor = String(user?.userId || user?.empId || '').toLowerCase()
 
   // Every barcode scan in Order (issue and return) belongs to the assigned technician.
   if (phase === 'return') {
@@ -1974,10 +2063,8 @@ const scanRequestGuard = (request, user, phase = 'issue') => {
     return { status: 409, message: 'คำขอนี้ไม่สามารถสแกนได้อีก' }
   }
 
-  const assignee = String(request.acceptInfo?.empId || request.issueInfo?.empId || '').toLowerCase()
-  if (!assignee || actor !== assignee) {
-    return { status: 403, message: 'เฉพาะช่างที่รับงานนี้เท่านั้นที่สแกนได้' }
-  }
+  // Any authenticated user can scan — the acceptor no longer has to be the
+  // sole person performing the work.
   return null
 }
 
@@ -2008,6 +2095,11 @@ app.post(
     // Reset only the active phase so issue history is not silently destroyed.
     request.scanMatches = (request.scanMatches || [])
       .filter((match) => match.action !== (phase === 'return' ? 'return' : 'issue'))
+    if (phase === 'issue') request.issueAction = ''
+    request.returnScanDone = returnPlanComplete(
+      await scanPlanForRequest(request),
+      request.scanMatches,
+    )
     await request.save()
 
     return res.json({
@@ -2030,10 +2122,24 @@ app.post(
     if (blocked) return res.status(blocked.status).json({ success: false, message: blocked.message })
 
     const raw = text(req.body?.sn)
+    const reason = text(req.body?.reason || req.body?.desc)
     if (!raw) return res.status(400).json({ success: false, message: 'กรุณาสแกน Serial Number' })
+    if (phase === 'issue' && !reason) {
+      return res.status(400).json({
+        success: false,
+        message: 'กรุณากรอก Action — ระบุว่าซ่อม / เปลี่ยนอะไรก่อนสแกนจ่าย',
+      })
+    }
 
     const scanValue = scanKey(raw)
-    const usedSn = new Set((request.scanMatches || []).map((item) => scanKey(item.sn)))
+    /* Duplicate check is per phase: the same SN may be issued once and then
+     * scanned back once during return (e.g. a repaired fixture put straight back
+     * on the line). Only block a second scan inside the same phase. */
+    const usedSn = new Set(
+      (request.scanMatches || [])
+        .filter((item) => phase === 'all' || item.action === phase)
+        .map((item) => scanKey(item.sn)),
+    )
     const exact = await FixtureDetail.findOne({ sn: scanValue }).lean()
     if (!exact) {
       // Base-only scans are rejected — the SN must be registered in fixtureDetail.
@@ -2132,8 +2238,10 @@ app.post(
       action: match.action,
       position: match.position || '',
       process: match.process || '',
+      note: reason,
     }
     request.scanMatches = [...(request.scanMatches || []), matchRecord]
+    request.returnScanDone = returnPlanComplete(plan, request.scanMatches)
     await request.save()
 
     return res.json({
@@ -2153,8 +2261,20 @@ app.post(
     const blocked = scanRequestGuard(request, req.body?.user, 'issue')
     if (blocked) return res.status(blocked.status).json({ success: false, message: blocked.message })
 
+    const reason = text(req.body?.reason || req.body?.desc)
     const matches = request.scanMatches || []
     const issueMatches = matches.filter((match) => match.action === 'issue')
+    /* In Progress must say what was repaired/changed. Scans normally carry
+     * their own note; fall back to the confirm-time note for older matches. */
+    for (const match of issueMatches) {
+      if (!text(match.note)) match.note = reason
+    }
+    if (issueMatches.some((match) => !text(match.note))) {
+      return res.status(400).json({
+        success: false,
+        message: 'กรุณากรอก Action — ระบุว่าซ่อม / เปลี่ยนอะไรก่อนยืนยัน',
+      })
+    }
     const plan = await scanPlanForRequest(request)
     /* Progress phase handles issuing only — returns are shown/applied in Verify. */
     const issuePlan = plan
@@ -2248,8 +2368,13 @@ app.post(
     request.returnedItems = []
     request.issueDone = true
     request.returnDone = false
+    request.issueAction = [...new Set(issueMatches.map((match) => text(match.note)).filter(Boolean))].join(' · ')
     request.issueInfo = personFrom(req.body?.user || {})
     request.status = 'Verify'
+    request.returnScanDone = returnPlanComplete(
+      await scanPlanForRequest(request),
+      request.scanMatches,
+    )
     await request.save()
 
     return res.json({
@@ -2275,6 +2400,7 @@ app.put(
 
     const action = text(req.body?.action)
     const sn = text(req.body?.sn)
+    const reason = text(req.body?.reason || req.body?.desc)
 
     if (action === 'Maintenance') {
       if (!sn) {
@@ -2330,12 +2456,36 @@ app.put(
           sn,
           request_id: request.request_id,
           action: 'Issue Spare',
-          detail: `จ่าย Spare ตามคำขอ Breakdown ${request.request_id}`,
+          detail: `จ่าย Spare ตามคำขอ Breakdown ${request.request_id}${reason ? ' — ' + reason : ''}`,
           line: request.line,
           model: request.currentModel,
         },
         req.body?.user,
       )
+      if (reason) request.desc = reason
+      // If the issued spare is a different fixture than the broken one, the
+      // broken fixture must go to Maintenance (it is not being reused).
+      const brokenSns = (Array.isArray(request.breakdownItems) ? request.breakdownItems : [])
+        .map((item) => text(item?.sn))
+        .filter(Boolean)
+      for (const brokenSn of brokenSns) {
+        if (scanKey(brokenSn) === scanKey(sn)) continue
+        const brokenFixture = await findFixture(brokenSn)
+        if (brokenFixture && brokenFixture.status !== 'Maintenance' && brokenFixture.status !== 'In Use') {
+          await updateFixtureBySn(brokenSn, { status: 'Maintenance' })
+          await recordHistory(
+            {
+              sn: brokenSn,
+              request_id: request.request_id,
+              action: 'Maintenance',
+              detail: `จ่าย Spare ตัวใหม่ (${sn}) → ${brokenSn} เข้าซ่อม (${request.request_id})`,
+              line: request.line,
+              model: request.currentModel,
+            },
+            req.body?.user,
+          )
+        }
+      }
       request.items = [sn]
     } else {
       return res.status(400).json({ success: false, message: 'action ต้องเป็น Maintenance หรือ Issue Spare' })
@@ -2345,6 +2495,7 @@ app.put(
     request.issueInfo = personFrom(req.body?.user || {})
     request.issueDone = true
     request.returnDone = true
+    request.returnScanDone = true
     request.status = 'Verify'
     await request.save()
 
@@ -2362,10 +2513,19 @@ app.put(
       return res.status(409).json({ success: false, message: 'คำขอนี้ยังไม่พร้อม verify' })
     }
 
+    /* Sign-off can be proven with explicit Emp ID + password pairs instead of a
+     * logged-in session. `requester` + `assignee` are the two on-site signers;
+     * when both are present the two-person approval is completed in one call. */
+    const requesterSigner = req.body?.requester || req.body?.requesterUser || null
+    const assigneeSigner = req.body?.assignee || req.body?.assigneeUser || null
+    const explicitSigners = Boolean(requesterSigner && assigneeSigner)
+    // Whoever is recorded in history / verifyInfo for this call.
+    const signerUser = req.body?.user || assigneeSigner || requesterSigner || {}
+    // Final approval is always signed by the requester.
+    const finalUser = requesterSigner || req.body?.user || {}
+
     const actor = String(req.body?.user?.userId || req.body?.user?.empId || '').toLowerCase()
     const requester = String(request.requestInfo?.empId || '').toLowerCase()
-    const assignee = String(request.acceptInfo?.empId || request.issueInfo?.empId || '').toLowerCase()
-
     // Separate final step: Maintenance OK does not close the order. The requester
     // must verify again, and only then is the close/history recorded.
     if (req.body?.finalApproval === true || req.body?.requesterFinal === true) {
@@ -2378,13 +2538,14 @@ app.put(
       if (request.requesterFinalApproval) {
         return res.status(409).json({ success: false, message: 'ผู้ขอ Verify ปิดคำขอนี้แล้ว' })
       }
-      if (!actor || actor !== requester) {
-        return res.status(403).json({ success: false, message: 'เฉพาะผู้ขอเท่านั้นที่ Verify ปิดงานได้' })
+      const finalActor = String(finalUser?.userId || finalUser?.empId || '').toLowerCase()
+      if (!finalActor) {
+        return res.status(403).json({ success: false, message: 'กรุณากรอก Emp ID / รหัสผ่านของผู้ขอเพื่อ Verify ปิดงาน' })
       }
 
       request.requesterFinalApproval = true
       request.requesterFinalApprovalAt = new Date()
-      request.verifyInfo = personFrom(req.body?.user || {})
+      request.verifyInfo = personFrom(finalUser)
 
       for (const sn of request.items || []) {
         await recordHistory(
@@ -2396,7 +2557,7 @@ app.put(
             line: request.line,
             model: request.currentModel,
           },
-          req.body?.user,
+          finalUser,
         )
       }
 
@@ -2417,7 +2578,7 @@ app.put(
           line: request.line,
           model: request.currentModel,
         },
-        req.body?.user,
+        finalUser,
       )
 
       request.status = 'Done'
@@ -2430,13 +2591,17 @@ app.put(
     }
 
     const roles = []
-    if (actor && actor === requester) roles.push('requester')
-    if (actor && actor === assignee && !roles.includes('assignee')) roles.push('assignee')
-    if (!roles.length) {
-      return res.status(403).json({
-        success: false,
-        message: 'เฉพาะผู้ขอหรือช่างที่รับงานเท่านั้นที่ยืนยันการคืนได้',
-      })
+    if (!explicitSigners) {
+      if (actor && actor === requester) roles.push('requester')
+      // Any authenticated user can verify (not just the assignee).
+      if (actor && !roles.includes('assignee')) roles.push('assignee')
+      if (!roles.length && actor) roles.push('assignee')
+      if (!roles.length) {
+        return res.status(403).json({
+          success: false,
+          message: 'กรุณากรอก Emp ID / รหัสผ่าน ทั้งผู้ขอและช่างเพื่อยืนยัน',
+        })
+      }
     }
 
     const plan = await scanPlanForRequest(request)
@@ -2456,6 +2621,12 @@ app.put(
         .map((match) => scanKey(match.planSn || match.sn))
 
       for (const entry of returnPlan) {
+        // Reused broken SNs (repaired and issued again) are already In Use on
+        // the line — count them as satisfied without forcing a return scan.
+        if (entry.item.reused) {
+          returnItems.push(entry.item)
+          continue
+        }
         if (usedIndexes.has(entry.index)) {
           returnItems.push(entry.item)
           continue
@@ -2494,19 +2665,29 @@ app.put(
       })
     }
 
-    // Two-person sign-off: requester + assignee. No password in the Verify modal.
-    const approvals = Array.isArray(request.returnApprovals) ? [...request.returnApprovals] : []
-    for (const role of roles) {
-      const approval = { role, ...personFrom(req.body?.user || {}) }
-      const index = approvals.findIndex((item) => item.role === role)
-      if (index >= 0) approvals[index] = approval
-      else approvals.push(approval)
+    // Two-person sign-off: requester + technician. Both Emp ID + password pairs
+    // are validated at /api/login before this call, so when supplied we record
+    // both approvals in one shot. Otherwise fall back to the logged-in user.
+    const approvals = explicitSigners
+      ? [
+          { role: 'requester', ...personFrom(requesterSigner) },
+          { role: 'assignee', ...personFrom(assigneeSigner) },
+        ]
+      : (Array.isArray(request.returnApprovals) ? [...request.returnApprovals] : [])
+
+    if (!explicitSigners) {
+      for (const role of roles) {
+        const approval = { role, ...personFrom(req.body?.user || {}) }
+        const index = approvals.findIndex((item) => item.role === role)
+        if (index >= 0) approvals[index] = approval
+        else approvals.push(approval)
+      }
     }
     request.returnApprovals = approvals
 
     const approved = new Set(approvals.map((item) => item.role))
     if (!approved.has('requester') || !approved.has('assignee')) {
-      request.verifyInfo = personFrom(req.body?.user || {})
+      request.verifyInfo = personFrom(signerUser)
       await request.save()
       const waiting = approved.has('requester') ? 'assignee' : 'requester'
       await recordHistory(
@@ -2517,7 +2698,7 @@ app.put(
           line: request.line,
           model: request.currentModel,
         },
-        req.body?.user,
+        signerUser,
       )
       return res.json({
         success: true,
@@ -2537,11 +2718,19 @@ app.put(
         if (!sn) continue
         const fixture = await findFixture(sn)
         if (!fixture) continue
+        // Skip fixtures that have already been reused as a spare (In Use) —
+        // they must not be overwritten back to In Stock / Maintenance.
+        if (fixture.status === 'In Use') continue
         if (!wantsMaintenance && fixture.status === 'In Stock') continue
         const guard = await assertFixtureEditable(sn)
         if (guard) return res.status(guard.status).json({ success: false, message: guard.message, ...guard })
+        // If the fixture is already in Maintenance (e.g. a different spare was
+        // issued), keep it in Maintenance regardless of wantsMaintenance.
+        const finalStatus = fixture.status === 'Maintenance'
+          ? 'Maintenance'
+          : (wantsMaintenance ? 'Maintenance' : 'In Stock')
         await updateFixtureBySn(sn, {
-          status: wantsMaintenance ? 'Maintenance' : 'In Stock',
+          status: finalStatus,
           pmStartDate: '',
           pmDueDate: '',
           'usage.current': 0,
@@ -2559,20 +2748,24 @@ app.put(
             line: request.line,
             model: request.currentModel,
           },
-          req.body?.user,
+          signerUser,
         )
         returned.push(sn)
       }
       request.returnedItems = returned
       request.returnDone = true
+      request.returnScanDone = true
     }
 
-    request.verifyInfo = personFrom(req.body?.user || {})
+    request.verifyInfo = personFrom(signerUser)
 
-    if (wantsMaintenance) {
-      const pendingSns = [...new Set(
-        (request.returnedItems || []).map((sn) => text(sn)).filter(Boolean),
-      )]
+    /* Only wait for Maintenance when at least one returned fixture actually moved
+     * to Maintenance. If everything was reused (already In Use) there is nothing
+     * to repair — close the order instead of leaving a stuck 0-item queue. */
+    const pendingSns = [...new Set(
+      (request.returnedItems || []).map((sn) => text(sn)).filter(Boolean),
+    )]
+    if (wantsMaintenance && pendingSns.length > 0) {
       request.maintenancePending = true
       request.maintenanceSns = pendingSns
       request.maintenanceRequestedAt = new Date()
@@ -2587,7 +2780,7 @@ app.put(
           line: request.line,
           model: request.currentModel,
         },
-        req.body?.user,
+        signerUser,
       )
       return res.json({
         success: true,
@@ -2607,7 +2800,7 @@ app.put(
           line: request.line,
           model: request.currentModel,
         },
-        req.body?.user,
+        signerUser,
       )
     }
 
@@ -2627,10 +2820,10 @@ app.put(
         line: request.line,
         model: request.currentModel,
       },
-      req.body?.user,
+      signerUser,
     )
 
-    request.verifyInfo = personFrom(req.body?.user || {})
+    request.verifyInfo = personFrom(signerUser)
     request.status = 'Done'
     await request.save()
 
@@ -3737,7 +3930,8 @@ app.get(
     }
     if (req.query.request_id) filter.request_id = text(req.query.request_id)
     const limit = Math.min(Number(req.query.limit) || 200, 1000)
-    let data = await History.find(filter).sort({ date: -1 }).limit(limit).lean()
+    const skip = Math.max(Number(req.query.skip) || 0, 0)
+    let data = await History.find(filter).sort({ date: -1 }).skip(skip).limit(limit).lean()
     if (req.query.q) {
       const needle = String(req.query.q).toLowerCase()
       data = data.filter((item) =>

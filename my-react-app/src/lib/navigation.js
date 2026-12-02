@@ -6,6 +6,7 @@ import {
   PencilLine,
   ScanLine,
   ShoppingCart,
+  Users as UsersIcon,
   Wrench,
 } from 'lucide-react'
 import { ROLE } from './constants'
@@ -99,6 +100,20 @@ export const NAV_GROUPS = [
       },
     ],
   },
+  {
+    labelTh: 'ผู้ดูแลระบบ',
+    labelEn: 'ADMIN',
+    items: [
+      {
+        key: 'users',
+        labelTh: 'ผู้ใช้งาน',
+        labelEn: 'Users',
+        hintTh: 'จัดการผู้ใช้งานและสถานะ',
+        hintEn: 'Manage users and status',
+        icon: UsersIcon,
+      },
+    ],
+  },
 ]
 
 export const ALL_NAV_ITEMS = NAV_GROUPS.flatMap((group) => group.items)
@@ -110,20 +125,22 @@ export const SIGNED_ONLY_PAGES = ['order', 'request']
 export const SIGNED_DEFAULT_PAGE = 'order'
 
 export const isAdminUser = (user) =>
-  ROLE.isAdmin(user?.role) || /^admin$/i.test(String(user?.status || '').trim())
+  !!user && (ROLE.isAdmin(user?.role) || /^admin$/i.test(String(user?.status || '').trim()))
 
 export const isSignedOnlyUser = (user) =>
-  !isAdminUser(user) && /^signed$/i.test(String(user?.status || '').trim())
+  !!user && !isAdminUser(user) && /^signed$/i.test(String(user?.status || '').trim())
+
+export const isGuest = (user) => !user
 
 export const allowedPagesFor = (user) =>
-  isSignedOnlyUser(user)
+  !user || isSignedOnlyUser(user)
     ? SIGNED_ONLY_PAGES
     : ALL_NAV_ITEMS.map((item) => item.key)
 
 export const isPageAllowed = (page, user) => allowedPagesFor(user).includes(page)
 
 export const defaultPageFor = (user) =>
-  isSignedOnlyUser(user) ? SIGNED_DEFAULT_PAGE : DEFAULT_PAGE
+  !user || isSignedOnlyUser(user) ? SIGNED_DEFAULT_PAGE : DEFAULT_PAGE
 
 /* Dashboard -> Fixture Detail hand-off. The focus is kept in memory + storage
  * until the destination page has initialised its filters, so React StrictMode's

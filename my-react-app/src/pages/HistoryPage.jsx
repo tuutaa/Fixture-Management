@@ -127,6 +127,9 @@ export default function HistoryPage() {
   const [query, setQuery] = useState('')
   const [action, setAction] = useState('')
   const [applied, setApplied] = useState({ q: '', action: '', section: 'order' })
+  const [page, setPage] = useState(1)
+  const [hasMore, setHasMore] = useState(false)
+  const PAGE_SIZE = 50
 
   const actionOptions = HISTORY_SECTION_ACTIONS[section] || []
 
@@ -166,17 +169,19 @@ export default function HistoryPage() {
     return labels[value] || value
   }
 
-  const load = useCallback(async (filters) => {
+  const load = useCallback(async (filters, pageNum = 1) => {
     try {
       setLoading(true)
       setError('')
       const data = await api.history({
-        limit: 1000,
+        limit: PAGE_SIZE,
+        skip: (pageNum - 1) * PAGE_SIZE,
         q: filters.q,
         action: filters.action,
         section: filters.section,
       })
       setRows(Array.isArray(data) ? data : [])
+      setHasMore(Array.isArray(data) && data.length === PAGE_SIZE)
     } catch (err) {
       setError(err.message)
     } finally {
@@ -185,25 +190,28 @@ export default function HistoryPage() {
   }, [])
 
   useEffect(() => {
-    load(applied)
-  }, [applied, load])
+    load(applied, page)
+  }, [applied, page, load])
 
   const switchSection = (next) => {
     if (next === section) return
     setSection(next)
     setAction('')
     setQuery('')
+    setPage(1)
     setApplied({ q: '', action: '', section: next })
   }
 
   const submit = (event) => {
     event.preventDefault()
+    setPage(1)
     setApplied({ q: query.trim(), action, section })
   }
 
   const reset = () => {
     setQuery('')
     setAction('')
+    setPage(1)
     setApplied({ q: '', action: '', section })
   }
 
@@ -858,6 +866,16 @@ export default function HistoryPage() {
           ) : null}
         </div>
       )}
+      {/* Pagination */}
+      <div className="flex items-center justify-center gap-2 pt-2">
+        <Button variant="secondary" size="sm" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1 || loading}>
+          {t('ก่อนหน้า', 'Previous')}
+        </Button>
+        <span className="text-[11px] font-semibold text-slate-500">{t(`หน้า ${page}`, `Page ${page}`)}</span>
+        <Button variant="secondary" size="sm" onClick={() => setPage((p) => p + 1)} disabled={!hasMore || loading}>
+          {t('ถัดไป', 'Next')}
+        </Button>
+      </div>
     </div>
   )
 }

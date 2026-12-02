@@ -139,6 +139,7 @@ export const api = {
   fan2Locations: (signal) => request('/fan2/locations', { signal }),
   fan2Models: (signal) => request('/fan2/models', { signal }),
   fan2Machines: (signal) => request('/fan2/machines', { signal }),
+  fan2Employee: (empId, signal) => request(withQuery('/fan2/employee', { empId }), { signal }),
 
   /* Storage management (Edit page) */
   storages: (signal) => request('/storages', { signal }),
@@ -163,15 +164,15 @@ export const api = {
     request(`/requests/${encodeURIComponent(requestId)}/complete`, { method: 'PUT', body: { user } }),
   scanPlan: (requestId) =>
     request(`/requests/${encodeURIComponent(requestId)}/scan-plan`),
-  scanRequest: (requestId, sn, user, phase) =>
+  scanRequest: (requestId, sn, user, phase, reason) =>
     request(`/requests/${encodeURIComponent(requestId)}/scan`, {
       method: 'POST',
-      body: { sn, user, ...(phase ? { phase } : {}) },
+      body: { sn, user, ...(phase ? { phase } : {}), ...(reason ? { reason } : {}) },
     }),
-  confirmScan: (requestId, user) =>
+  confirmScan: (requestId, user, reason) =>
     request(`/requests/${encodeURIComponent(requestId)}/confirm-scan`, {
       method: 'POST',
-      body: { user },
+      body: { user, ...(reason ? { reason } : {}) },
     }),
   resetScan: (requestId, user, phase) =>
     request(`/requests/${encodeURIComponent(requestId)}/reset-scan`, {
@@ -190,6 +191,8 @@ export const api = {
         user,
         ...(options.maintenance ? { maintenance: true } : {}),
         ...(options.finalApproval ? { finalApproval: true } : {}),
+        ...(options.requester ? { requester: options.requester } : {}),
+        ...(options.assignee ? { assignee: options.assignee } : {}),
       },
     }),
   deleteRequest: (requestId) =>
@@ -246,9 +249,9 @@ export const api = {
   dashboard: (signal) => request('/dashboard', { signal }),
 
   /* History (Record History) */
-  history: ({ sn, action, requestId, q, section, limit, signal } = {}) =>
+  history: ({ sn, action, requestId, q, section, limit, skip, signal } = {}) =>
     request(
-      withQuery('/history', { sn, action, request_id: requestId, q, section, limit }),
+      withQuery('/history', { sn, action, request_id: requestId, q, section, limit, skip }),
       { signal },
     ),
 
