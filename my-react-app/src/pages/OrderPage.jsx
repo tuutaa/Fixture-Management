@@ -468,45 +468,48 @@ export default function OrderPage({ user }) {
     return payload
   }
 
-  // Verify closes the job with two people, each proving identity with Emp ID +
-  // password. No login/session required — guests can complete the sign-off too.
+  // Verify is a two-person sign-off. Each section confirms independently with
+  // its own Emp ID + password; the order stays Verify until both are recorded.
+  // No login/session required — guests can complete the sign-off too.
   const handleVerify = async (request, creds = {}) => {
     if (request?.maintenancePending) {
       toast.error(t('รอ Maintenance เสร็จก่อน แล้วผู้ขอ Verify ปิดงาน', 'Wait for Maintenance to finish, then the requester verifies to close'))
       return false
     }
-    const requesterEmpId = String(creds.requester?.empId || '').trim()
-    const assigneeEmpId = String(creds.assignee?.empId || '').trim()
-    let reqLogin
-    try {
-      reqLogin = await api.login({ empId: requesterEmpId, pass: creds.requester?.pass })
-    } catch (err) {
-      toast.error(`${t('ผู้ขอ', 'Requester')}: ${sm(err.message)}`)
+    const role = creds.role === 'assignee' ? 'assignee' : creds.role === 'requester' ? 'requester' : ''
+    if (!role) {
+      toast.error(t('กรุณาระบุผู้ยืนยัน (ผู้ขอ หรือ ช่าง)', 'Please specify the signer (requester or technician)'))
       return false
     }
-    let techLogin
-    try {
-      techLogin = await api.login({ empId: assigneeEmpId, pass: creds.assignee?.pass })
-    } catch (err) {
-      toast.error(`${t('ช่าง', 'Technician')}: ${sm(err.message)}`)
+    const roleLabel = role === 'requester' ? t('ผู้ขอ', 'Requester') : t('ช่าง', 'Technician')
+    const empId = String(creds.empId || '').trim()
+    if (!empId || !creds.pass) {
+      toast.error(`${roleLabel}: ${t('กรุณากรอก Emp ID และรหัสผ่าน', 'Please enter Emp ID and password')}`)
       return false
     }
-    const requesterUser = {
-      userId: reqLogin?.userId || requesterEmpId,
-      empId: reqLogin?.userId || requesterEmpId,
-      name: reqLogin?.name || '',
-      lastName: reqLogin?.lastName || '',
+    let login
+    try {
+      login = await api.login({ empId, pass: creds.pass })
+    } catch (err) {
+      toast.error(`${roleLabel}: ${sm(err.message)}`)
+      return false
     }
-    const assigneeUser = {
-      userId: techLogin?.userId || assigneeEmpId,
-      empId: techLogin?.userId || assigneeEmpId,
-      name: techLogin?.name || '',
-      lastName: techLogin?.lastName || '',
+    const signer = {
+      userId: login?.userId || empId,
+      empId: login?.userId || empId,
+      name: login?.name || '',
+      lastName: login?.lastName || '',
+    }
+    const otherRole = role === 'requester' ? 'assignee' : 'requester'
+    const other = (Array.isArray(request?.returnApprovals) ? request.returnApprovals : [])
+      .find((item) => item.role === otherRole)
+    if (other && String(other.empId || '').toLowerCase() === String(signer.empId || '').toLowerCase()) {
+      toast.error(t('ผู้ขอและช่างต้องเป็นคนละคน (Emp ID ต่างกัน)', 'Requester and technician must be different people (different Emp ID)'))
+      return false
     }
     return runVerify(request, {
       maintenance: Boolean(creds.maintenance),
-      requester: requesterUser,
-      assignee: assigneeUser,
+      [role]: signer,
     })
   }
 

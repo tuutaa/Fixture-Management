@@ -247,6 +247,7 @@ const requestSchema = new mongoose.Schema(
     scannedIssue: { type: [String], default: [] },
     returnedItems: { type: [String], default: [] },
     maintenancePending: { type: Boolean, default: false },
+    maintenanceRequested: { type: Boolean, default: false },
     maintenanceSns: { type: [String], default: [] },
     maintenanceRequestedAt: Date,
     maintenanceCompletedAt: Date,
@@ -2523,10 +2524,17 @@ app.put(
     if (assigneeSigner) explicitRoles.push('assignee')
     const signerByRole = { requester: requesterSigner, assignee: assigneeSigner }
     const explicitSigners = explicitRoles.length > 0
-    // Whoever is recorded in history / verifyInfo for this call.
-    const signerUser = req.body?.user || assigneeSigner || requesterSigner || {}
+    // Whoever is recorded in history / verifyInfo for this call. Prefer the
+    // explicit signer for the role being confirmed over any logged-in guest.
+    const signerUser = (explicitRoles.includes('assignee') && assigneeSigner)
+      || (explicitRoles.includes('requester') && requesterSigner)
+      || req.body?.user
+      || {}
     // Final approval is always signed by the requester.
     const finalUser = requesterSigner || req.body?.user || {}
+    // Persist a maintenance choice made by either signer so the other person's
+    // later confirmation does not silently drop it.
+    const wantsMaintenanceNow = req.body?.maintenance === true || req.body?.needMaintenance === true
 
     const actor = String(req.body?.user?.userId || req.body?.user?.empId || '').toLowerCase()
     const requester = String(request.requestInfo?.empId || '').toLowerCase()
@@ -2680,10 +2688,26 @@ app.put(
       if (index >= 0) approvals[index] = approval
       else approvals.push(approval)
     }
+
+    /* Requester and technician must be two different people even when they
+     * confirm in separate steps. */
+    const requesterApproval = approvals.find((item) => item.role === 'requester')
+    const assigneeApproval = approvals.find((item) => item.role === 'assignee')
+    if (requesterApproval && assigneeApproval) {
+      const requesterId = text(requesterApproval.empId).toLowerCase()
+      const assigneeId = text(assigneeApproval.empId).toLowerCase()
+      if (requesterId && assigneeId && requesterId === assigneeId) {
+        return res.status(409).json({
+          success: false,
+          message: 'ผู้ขอและช่างต้องเป็นคนละคน (Emp ID ต่างกัน)',
+        })
+      }
+    }
     request.returnApprovals = approvals
 
     const approved = new Set(approvals.map((item) => item.role))
     if (!approved.has('requester') || !approved.has('assignee')) {
+      request.maintenanceRequested = Boolean(request.maintenanceRequested || wantsMaintenanceNow)
       request.verifyInfo = personFrom(signerUser)
       await request.save()
       const waiting = approved.has('requester') ? 'assignee' : 'requester'
@@ -2707,7 +2731,7 @@ app.put(
       })
     }
 
-    const wantsMaintenance = req.body?.maintenance === true || req.body?.needMaintenance === true
+    const wantsMaintenance = wantsMaintenanceNow || request.maintenanceRequested === true
     if (!request.returnDone) {
       const returned = []
       for (const item of returnItems) {
