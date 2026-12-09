@@ -399,8 +399,8 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
             }`}
             >
               {isReturn
-                ? t('กฎ Breakdown (รับคืน): สแกนเฉพาะ SN ตัวเสียที่ระบุในคำขอ ห้ามใช้สแปร์แทน', 'Breakdown rule (return): scan only the broken SN listed in this request — no spare substitution')
-                : t('กฎ Breakdown (จ่าย): สแปร์ต้องมี base เดียวกับตัวเสียและมีอยู่ในระบบ (In Stock)', 'Breakdown rule (issue): the spare must share the broken fixture’s base and exist in the system (In Stock)')}
+                ? t('กฎ Breakdown (รับคืน): สแกนเฉพาะ SN ตัวเสียที่ยังไม่ได้จ่ายกลับเข้าไลน์ — ตัวที่จ่ายตัวเดิมแล้วจะขึ้นเขียวและไม่ต้องคืน', 'Breakdown rule (return): scan only the broken SN that was not re-issued — reused originals turn green and need no return')
+                : t('กฎ Breakdown (จ่าย): จ่ายให้ครบตามจำนวนในคำขอ โดยใช้ตัวเดิมที่ซ่อมเสร็จหรือสแปร์ base เดียวกัน (ต้องอยู่ In Stock)', 'Breakdown rule (issue): issue one unit per requested fixture — either the repaired original or a same-base spare (In Stock)')}
             </p>
           ) : null}
 
@@ -434,7 +434,7 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
                     ? t('Breakdown — สแกน SN ตัวเสียที่ระบุในคำขอเท่านั้น (SN เต็ม)', 'Breakdown — scan only the broken SN listed in this request (full SN)')
                     : t('สแกน Serial Number ที่มีอยู่ในระบบ (ต้องเป็น SN เต็ม) — เฉพาะรายการที่ต้องคืน (ช่างที่รับงานเท่านั้น)', 'Scan a registered serial number (full SN) — return items only (assigned technician only)')
                   : isBreakdown(current)
-                    ? t('Breakdown — สแกนสแปร์ตัวใดก็ได้ที่มี base เดียวกับ SN ที่แจ้งเสีย (ต้องอยู่ In Stock)', 'Breakdown — scan any In Stock spare with the same base as the reported SN')
+                    ? t('Breakdown — สแกนตัวเดิมที่ซ่อมเสร็จหรือสแปร์ base เดียวกัน (ต้องอยู่ In Stock) ให้ครบตามจำนวนในคำขอ', 'Breakdown — scan the repaired original or any In Stock spare with the same base until the requested quantity is complete')
                     : t('สแกน Serial Number ที่มีอยู่ในระบบ (ต้องเป็น SN เต็ม ไม่ใช่แค่ base) — เฉพาะรายการที่ต้องจ่าย', 'Scan a registered serial number (full SN, not just the base) — issue items only')}
               </p>
               <div className="flex gap-2">

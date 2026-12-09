@@ -138,6 +138,7 @@ export const api = {
   /* FAN2 external data */
   fan2Locations: (signal) => request('/fan2/locations', { signal }),
   fan2Models: (signal) => request('/fan2/models', { signal }),
+  fan2ModelParts: (signal) => request('/fan2/model-parts', { signal }),
   fan2Machines: (signal) => request('/fan2/machines', { signal }),
   fan2Employee: (empId, signal) => request(withQuery('/fan2/employee', { empId }), { signal }),
 

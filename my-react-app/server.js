@@ -62,6 +62,49 @@ app.disable('x-powered-by')
 app.use(express.json({ limit: '25mb' }))
 app.use(cors())
 
+/* ------------------------------------------------------------------ */
+/* Realtime: Order page listens on /api/requests/stream (SSE). Every  */
+/* Request create/save broadcasts one lightweight event; clients then */
+/* silently refetch the list. This is push (no polling delay) and     */
+/* never touches client-side modal state — it only says "data        */
+/* changed, reload the rows".                                         */
+/* ------------------------------------------------------------------ */
+const requestStreamClients = new Set()
+const broadcastRequestsChanged = () => {
+  const payload = `event: requests-changed\ndata: ${JSON.stringify({ ts: Date.now() })}\n\n`
+  for (const res of requestStreamClients) {
+    try {
+      res.write(payload)
+    } catch {
+      requestStreamClients.delete(res)
+    }
+  }
+}
+app.get('/api/requests/stream', (req, res) => {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  })
+  res.write(': connected\n\n')
+  requestStreamClients.add(res)
+  const heartbeat = setInterval(() => {
+    try {
+      res.write(': ping\n\n')
+    } catch {
+      clearInterval(heartbeat)
+      requestStreamClients.delete(res)
+    }
+  }, 25000)
+  const cleanup = () => {
+    clearInterval(heartbeat)
+    requestStreamClients.delete(res)
+  }
+  req.on('close', cleanup)
+  res.on('close', cleanup)
+})
+
 /* Uploaded 4M / PM documents */
 const uploadsDir = path.join(__dirname, 'uploads')
 const pmUploadsDir = path.join(uploadsDir, 'pm')
@@ -263,6 +306,14 @@ const requestSchema = new mongoose.Schema(
   { versionKey: false },
 )
 const Request = mongoose.model('Request', requestSchema, 'request')
+
+/* Every request mutation in this server goes through create()/save()
+ * (accept, reject, hold, scan issue/return, verify, final verify,
+ * maintenance flags, ...), so this single hook pushes a realtime
+ * "requests changed" event to all Order pages the moment it lands. */
+requestSchema.post('save', function onRequestSaved() {
+  broadcastRequestsChanged()
+})
 
 /* History — "Record History" step of every branch */
 const historySchema = new mongoose.Schema(
@@ -1066,6 +1117,21 @@ app.get(
   }),
 )
 
+/* ModelNEW.description is the Part Rotor No. for a model. */
+app.get(
+  '/api/fan2/model-parts',
+  asyncRoute(async (_req, res) => {
+    const db = await getFan2Db()
+    const docs = await db.collection('ModelNEW')
+      .find({}, { projection: { model: 1, description: 1 } })
+      .toArray()
+    const parts = docs
+      .map((doc) => ({ model: text(doc.model), partRotorNo: text(doc.description) }))
+      .filter((item) => item.model && item.partRotorNo)
+    res.json(parts)
+  }),
+)
+
 app.get(
   '/api/fan2/employee',
   asyncRoute(async (req, res) => {
@@ -1634,8 +1700,9 @@ const scanPlanForRequest = async (request) => {
     ]
   }
   if (/breakdown/i.test(String(request?.type || ''))) {
-    // Issue: any registered spare with the same base is acceptable.
-    // Return: only the exact broken SNs named in the request are acceptable.
+    // Issue: one scan per fixture named in the request. Each scan may be either
+    // the repaired original or any registered spare with the same base.
+    // Return: only the exact broken SNs that were not re-issued are required.
     const broken = (Array.isArray(request?.breakdownItems) ? request.breakdownItems : [])
       .map((item) => ({ sn: text(item?.sn), symptom: text(item?.symptom) }))
       .filter((item) => item.sn)
@@ -1644,21 +1711,14 @@ const scanPlanForRequest = async (request) => {
      * it is already In Use on the line, so it must not be demanded again at
      * return — it shows green in the Verify list and needs no scan. */
     const issuedSns = new Set((request?.scannedIssue || []).map(scanKey))
-    const bases = new Set()
-    const issuePlan = []
-    broken.forEach((item, index) => {
-      const base = fixtureBase(details[index]?.fixtureBase || item.sn)
-      if (!base || bases.has(base)) return
-      bases.add(base)
-      issuePlan.push({
-        sn: item.sn,
-        base,
-        position: details[index]?.position || item.symptom || '',
-        process: details[index]?.process || '',
-        action: 'issue',
-        allowSameBase: true,
-      })
-    })
+    const issuePlan = broken.map((item, index) => ({
+      sn: item.sn,
+      base: fixtureBase(details[index]?.fixtureBase || item.sn),
+      position: details[index]?.position || item.symptom || '',
+      process: details[index]?.process || '',
+      action: 'issue',
+      allowSameBase: true,
+    }))
     const returnPlan = broken.map((item, index) => ({
       sn: item.sn,
       position: details[index]?.position || item.symptom || '',
@@ -2177,9 +2237,15 @@ app.post(
         : phase === 'issue'
           ? plan.filter((item) => item.action === 'issue')
           : plan
+      const scannedKey = scanKey(resolvedSn)
       const candidates = scopedPlan
         .map((item) => ({ ...item, planIndex: plan.indexOf(item) }))
         .filter((item) => planMatches(item) && !usedIndexes.has(item.planIndex))
+        // Prefer an exact SN match so a reused original is checked off on its
+        // own row when several broken fixtures share the same base.
+        .sort((a, b) => (
+          Number(scanKey(b.sn) === scannedKey) - Number(scanKey(a.sn) === scannedKey)
+        ))
       if (scopedPlan.some(planMatches) && candidates.length === 0) {
         const strict = scopedPlan.some((item) => item.strictSn)
         return res.status(409).json({
@@ -2372,16 +2438,23 @@ app.post(
     request.issueAction = [...new Set(issueMatches.map((match) => text(match.note)).filter(Boolean))].join(' · ')
     request.issueInfo = personFrom(req.body?.user || {})
     request.status = 'Verify'
-    request.returnScanDone = returnPlanComplete(
-      await scanPlanForRequest(request),
-      request.scanMatches,
-    )
+    const verifyPlan = await scanPlanForRequest(request)
+    request.returnScanDone = returnPlanComplete(verifyPlan, request.scanMatches)
     await request.save()
+
+    // Tell the operator how many requested units were re-issued (original
+    // fixture repaired and put back) and how many still need a return scan.
+    const returnItems = verifyPlan.filter((item) => item.action === 'return')
+    const reusedCount = returnItems.filter((item) => item.reused).length
+    const pendingReturnCount = returnItems.filter((item) => !item.reused).length
+    const breakdownSummary = /breakdown/i.test(String(request.type || ''))
+      ? ` — ตัวเดิม ${reusedCount} ตัว, ต้องสแกนคืน ${pendingReturnCount} ตัว`
+      : ''
 
     return res.json({
       success: true,
       request,
-      message: `จ่าย ${items.length} ตัวสำเร็จ — ${request.request_id} พร้อม Verify และรับคืน`,
+      message: `จ่าย ${items.length} ตัวสำเร็จ — ${request.request_id} พร้อม Verify และรับคืน${breakdownSummary}`,
     })
   }),
 )

@@ -1728,6 +1728,7 @@ export async function mockRequest(path, { method = 'GET', body } = {}) {
   if (parts[0] === 'fan2') {
     if (parts[1] === 'locations') return clone(database.locations)
     if (parts[1] === 'models') return clone(database.models)
+    if (parts[1] === 'model-parts') return []
     if (parts[1] === 'machines') return clone(database.machines)
   }
 

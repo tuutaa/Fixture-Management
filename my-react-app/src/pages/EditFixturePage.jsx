@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Boxes,
   CalendarClock,
-  ClipboardList,
   Database,
   Info,
   Lock,
@@ -181,13 +180,6 @@ export default function EditFixturePage({ user }) {
   const scrollToEditorRef = useRef(false)
 
   const [activeTab, setActiveTab] = useState('fixture')
-  const [flLine, setFlLine] = useState('')
-  const [flModel, setFlModel] = useState('')
-  const [flProcess, setFlProcess] = useState('')
-  const [flPosition, setFlPosition] = useState('')
-  const [flSn, setFlSn] = useState('')
-  const [flCount, setFlCount] = useState(0)
-  const [flBusy, setFlBusy] = useState(false)
   const [filters, setFilters] = useState(EMPTY_FILTERS)
   const [results, setResults] = useState([])
   const [resultsLoading, setResultsLoading] = useState(true)
@@ -947,7 +939,6 @@ export default function EditFixturePage({ user }) {
             { value: 'fixture', label: t('Fixture', 'Fixture'), icon: Boxes },
             { value: 'storage', label: t('ตำแหน่งเก็บ', 'Storage'), icon: Database },
             { value: 'due', label: t('Due Date', 'Due Date'), icon: CalendarClock },
-            { value: 'fixtureList', label: t('Fixture List', 'Fixture List'), icon: ClipboardList },
           ]}
         />
         <span className="text-[11px] font-semibold text-slate-400">
@@ -1355,7 +1346,7 @@ export default function EditFixturePage({ user }) {
             )}
           </Card>
         </div>
-      ) : activeTab === 'due' ? (
+      ) : (
         <div className="space-y-5">
           <div className="grid items-stretch gap-4 lg:grid-cols-[minmax(320px,400px)_minmax(0,1fr)]">
             {renderFilterCard({
@@ -1437,71 +1428,6 @@ export default function EditFixturePage({ user }) {
                 </Button>
               </div>
             </div>
-          </Card>
-        </div>
-      ) : (
-        <div className="space-y-4">
-          <Card className="p-4 sm:p-5">
-            <SectionHeader
-              icon={ClipboardList}
-              title={t('Fixture List', 'Fixture List')}
-              desc={t('เพิ่ม Fixture Base ลงใน Model ที่เลือก แยกตาม Process', 'Add fixture bases to the selected model, separated by process')}
-              className="mb-4"
-            />
-            <form
-              className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"
-              onSubmit={async (e) => {
-                e.preventDefault()
-                if (!flLine || !flModel || !flPosition || !flSn) {
-                  toast.error(t('กรุณากรอก Line, Model, Position และ SN', 'Please enter Line, Model, Position and SN'))
-                  return
-                }
-                setFlBusy(true)
-                try {
-                  await api.importFixtureList([{
-                    line: flLine,
-                    model: flModel,
-                    fixtureInfo: [{
-                      step: '',
-                      process: flProcess,
-                      position: flPosition,
-                      count: Number(flCount) || 0,
-                      sn: [flSn],
-                    }],
-                  }], true)
-                  toast.success(t('เพิ่ม Fixture List สำเร็จ', 'Added fixture list successfully'))
-                  setFlSn('')
-                } catch (err) {
-                  toast.error(err?.message ? sm(err.message) : t('เพิ่มไม่สำเร็จ', 'Add failed'))
-                } finally {
-                  setFlBusy(false)
-                }
-              }}
-            >
-              <FormField label={t('Line', 'Line')}>
-                <SearchableSelect value={flLine} onChange={setFlLine} options={lineFilterOptions} placeholder={t('เลือก Line', 'Select line')} clearable />
-              </FormField>
-              <FormField label={t('Model', 'Model')}>
-                <SearchableSelect value={flModel} onChange={setFlModel} options={modelFilterOptions} placeholder={t('เลือก Model', 'Select model')} clearable />
-              </FormField>
-              <FormField label={t('Process', 'Process')}>
-                <SearchableSelect value={flProcess} onChange={setFlProcess} options={processFilterOptions} placeholder={t('เลือก Process', 'Select process')} clearable />
-              </FormField>
-              <FormField label={t('Position', 'Position')}>
-                <SearchableSelect value={flPosition} onChange={setFlPosition} options={positionFilterOptions} placeholder={t('เลือก Position', 'Select position')} clearable />
-              </FormField>
-              <FormField label={t('SN (Fixture Base)', 'SN (Fixture Base)')}>
-                <Input className="font-mono" value={flSn} onChange={(e) => setFlSn(e.target.value)} placeholder={t('เช่น TB53AO0007-01', 'e.g. TB53AO0007-01')} />
-              </FormField>
-              <FormField label={t('Count', 'Count')}>
-                <Input type="number" min="0" value={flCount} onChange={(e) => setFlCount(Number(e.target.value))} />
-              </FormField>
-              <div className="flex items-end">
-                <Button type="submit" icon={Plus} disabled={flBusy}>
-                  {flBusy ? t('กำลังเพิ่ม…', 'Adding…') : t('เพิ่ม', 'Add')}
-                </Button>
-              </div>
-            </form>
           </Card>
         </div>
       )}

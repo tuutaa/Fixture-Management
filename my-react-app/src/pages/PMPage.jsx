@@ -641,12 +641,10 @@ export default function PMPage({ user }) {
     setBulkVerify({ result, rows: selectedRows })
     setBulkOutcome('Need Scrape')
     setPrintSticker(result === 'OK' && selectedRows.length === 1)
-    setPassword('')
   }
 
   const confirmBulkVerify = async () => {
     if (!bulkVerify) return
-    if (!(await checkPassword())) return
     setBulkBusy(true)
     try {
       const { result, rows } = bulkVerify
@@ -1712,7 +1710,7 @@ export default function PMPage({ user }) {
         ) : null}
       </Modal>
 
-      {/* ---------- Bulk Verify modal (password required) ---------- */}
+      {/* ---------- Bulk Verify modal (maintenance confirm only) ---------- */}
       <Modal
         open={Boolean(bulkVerify)}
         onClose={() => (bulkBusy ? null : setBulkVerify(null))}
@@ -1725,7 +1723,6 @@ export default function PMPage({ user }) {
         icon={ShieldCheck}
         tone={bulkVerify?.result === 'OK' ? 'emerald' : 'red'}
         size="md"
-        initialFocus="[data-modal-autofocus]"
         footer={
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setBulkVerify(null)} disabled={bulkBusy}>
@@ -1793,15 +1790,6 @@ export default function PMPage({ user }) {
                 <Printer className="h-4 w-4" /> {t('พิมพ์สติกเกอร์อัตโนมัติ', 'Auto Print Sticker')}
               </label>
             ) : null}
-            <FormField label={t('รหัสผ่านเพื่อยืนยัน', 'Password to confirm')}>
-              <Input
-                data-modal-autofocus
-                type="password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                placeholder={t('รหัสผ่าน', 'Password')}
-              />
-            </FormField>
           </div>
         ) : null}
       </Modal>

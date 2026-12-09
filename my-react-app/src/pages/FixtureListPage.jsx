@@ -138,6 +138,8 @@ const normPosition = (value) =>
     .trim()
     .toLowerCase()
 
+const normModel = (value) => String(value || '').trim().toUpperCase()
+
 const EMPTY_FILTERS = {
   sn: '',
   line: '',
@@ -178,7 +180,7 @@ const StatusBadge = ({ status, label }) => {
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-bold ring-1 ring-inset',
+        'inline-flex items-center gap-2 rounded-lg px-3 py-1 text-[12px] font-bold ring-1 ring-inset',
         tone.chip,
       )}
     >
@@ -198,6 +200,7 @@ export default function FixtureListPage() {
   const [stats, setStats] = useState(null)
   const [detailOptions, setDetailOptions] = useState({})
   const [storageLocations, setStorageLocations] = useState([])
+  const [modelParts, setModelParts] = useState([])
   const [fixtureRows, setFixtureRows] = useState([])
   const [fixtureLoading, setFixtureLoading] = useState(false)
   const [fixtureError, setFixtureError] = useState('')
@@ -222,13 +225,14 @@ export default function FixtureListPage() {
     try {
       setLoading(true)
       setError('')
-      const [rawDocs, flatRows, detailRows, statsResult, detailOpts, storages] = await Promise.all([
+      const [rawDocs, flatRows, detailRows, statsResult, detailOpts, storages, parts] = await Promise.all([
         api.fixtureList(),
         api.fixtures(),
         api.fixtureDetails().catch(() => []),
         api.fixtureStats().catch(() => null),
         api.editFixtureOptions().catch(() => ({})),
         api.storages().catch(() => []),
+        api.fan2ModelParts().catch(() => []),
       ])
       setDocs(Array.isArray(rawDocs) ? rawDocs : [])
       setFlat(Array.isArray(flatRows) ? flatRows : [])
@@ -236,6 +240,7 @@ export default function FixtureListPage() {
       setStats(statsResult && typeof statsResult.total === 'number' ? statsResult : null)
       setDetailOptions(detailOpts || {})
       setStorageLocations(Array.isArray(storages) ? storages : [])
+      setModelParts(Array.isArray(parts) ? parts : [])
     } catch (err) {
       setError(sm(err.message))
     } finally {
@@ -360,8 +365,26 @@ export default function FixtureListPage() {
   const needle = query.trim().toLowerCase()
   const snNeedle = String(appliedFilters.sn || '').trim().toLowerCase()
 
+  const modelPartMap = useMemo(() => {
+    const map = new Map()
+    for (const item of modelParts) {
+      const model = normModel(item?.model)
+      const partRotorNo = String(item?.partRotorNo || '').trim()
+      if (model && partRotorNo) map.set(model, partRotorNo)
+    }
+    return map
+  }, [modelParts])
+
+  const withPartRotorNo = useCallback(
+    (row) => ({
+      ...row,
+      partRotorNo: modelPartMap.get(normModel(row?.model)) || '',
+    }),
+    [modelPartMap],
+  )
+
   const allFixtures = useMemo(() => {
-    if (!details.length) return flat
+    if (!details.length) return flat.map(withPartRotorNo)
     const listMap = new Map(flat.map((fixture) => [fixture.sn, fixture]))
     const seen = new Set()
     const rows = []
@@ -372,8 +395,8 @@ export default function FixtureListPage() {
     for (const fixture of flat) {
       if (!seen.has(fixture.sn)) rows.push(fixture)
     }
-    return rows
-  }, [details, flat])
+    return rows.map(withPartRotorNo)
+  }, [details, flat, withPartRotorNo])
 
   const kpi = useMemo(() => {
     if (stats) {
@@ -413,8 +436,8 @@ export default function FixtureListPage() {
       if (focusExpiry === 'expiring3') return days !== null && days >= 0 && days <= 3
       if (focusExpiry === 'expiring7') return days !== null && days >= 4 && days <= 7
       return true
-    })
-  }, [fixtureRows, focusExpiry, focusSns])
+    }).map(withPartRotorNo)
+  }, [fixtureRows, focusExpiry, focusSns, withPartRotorNo])
 
   const matrix = useMemo(() => {
     const filteredDocs = docs.filter(
@@ -467,7 +490,15 @@ export default function FixtureListPage() {
       }
 
       if (cell.size || cellStandard.size) {
-        rows.push({ id: String(doc._id), line: doc.line, model: doc.model, cell, cellCount, cellStandard })
+        rows.push({
+          id: String(doc._id),
+          line: doc.line,
+          model: doc.model,
+          partRotorNo: modelPartMap.get(normModel(doc.model)) || '',
+          cell,
+          cellCount,
+          cellStandard,
+        })
       }
     }
 
@@ -478,7 +509,7 @@ export default function FixtureListPage() {
     )
 
     return { rows, positions: [...POSITION_ORDER, ...extras], processBy, countBy, standardBy }
-  }, [docs, appliedFilters.line, appliedFilters.model, needle, snNeedle, t])
+  }, [docs, appliedFilters.line, appliedFilters.model, needle, snNeedle, modelPartMap, t])
 
   const statusValues = valuesFor(detailOptions, 'statuses').length
     ? valuesFor(detailOptions, 'statuses')
@@ -534,77 +565,121 @@ export default function FixtureListPage() {
       key: 'sn',
       header: t('Serial Number', 'Serial Number'),
       render: (row) => (
-        <span className="font-mono text-xs font-black text-slate-800">{row.sn}</span>
+        <span className="break-all font-mono text-[13px] font-black text-slate-900">{row.sn}</span>
       ),
+    },
+    {
+      key: 'status',
+      header: t('สถานะ', 'Status'),
+      render: (row) => <StatusBadge status={row.status} label={fixtureStatus(row.status)} />,
     },
     {
       key: 'type',
       header: t('Process Type', 'Process Type'),
       render: (row) => (
-        <span className="text-[11px] text-slate-600">{processTypeLabel(row.type) || '-'}</span>
+        <span className="text-[12px] font-semibold leading-snug text-slate-700">{processTypeLabel(row.type) || '-'}</span>
       ),
     },
     {
       key: 'line',
       header: t('Line', 'Line'),
       render: (row) => (
-        <span className="text-xs font-semibold text-slate-700">{row.line || '-'}</span>
+        <span className="text-[13px] font-bold text-slate-800">{row.line || '-'}</span>
       ),
     },
     {
       key: 'model',
       header: t('Model', 'Model'),
       render: (row) => (
-        <span className="font-mono text-[10px] text-slate-600">{row.model || '-'}</span>
+        <span className="break-all font-mono text-[12px] leading-snug text-slate-700">{row.model || '-'}</span>
       ),
     },
     {
-      key: 'step',
-      header: t('Step', 'Step'),
+      key: 'partRotorNo',
+      header: t('Part Rotor No.', 'Part Rotor No.'),
+      sortValue: (row) => row.partRotorNo || '',
+      width: '10%',
       render: (row) => (
-        <span className="text-xs text-slate-600">{row.step || '-'}</span>
+        <span
+          className="break-all font-mono text-[12px] font-semibold leading-snug text-slate-700"
+          title={row.partRotorNo || ''}
+        >
+          {row.partRotorNo || '-'}
+        </span>
       ),
     },
     {
-      key: 'process',
-      header: t('Process', 'Process'),
+      key: 'processInfo',
+      header: t('Step / Process / Position', 'Step / Process / Position'),
+      sortValue: (row) => `${row.step || ''} ${row.process || ''} ${row.position || ''}`,
       render: (row) => (
-        <span className="text-[11px] text-slate-600">{row.process || '-'}</span>
+        <div className="space-y-0.5 text-[12px] leading-snug text-slate-700">
+          <p><span className="font-black text-slate-500">Step:</span> {row.step || '-'}</p>
+          <p><span className="font-black text-slate-500">Process:</span> {row.process || '-'}</p>
+          <p><span className="font-black text-slate-500">Position:</span> {row.position || '-'}</p>
+        </div>
       ),
-    },
-    {
-      key: 'position',
-      header: t('Position', 'Position'),
-      render: (row) => <span className="text-[11px] text-slate-600">{row.position || '-'}</span>,
     },
     {
       key: 'storage',
       header: t('ตำแหน่งเก็บ', 'Storage'),
       render: (row) => (
-        <span className="text-[11px] font-medium text-slate-700">{row.usage?.storage || row.storage || '-'}</span>
+        <span className="text-[12px] font-semibold leading-snug text-slate-700">{row.usage?.storage || row.storage || '-'}</span>
       ),
     },
     {
-      key: 'fixtureBase',
-      header: t('Fixture Base', 'Fixture Base'),
+      key: 'baseRevision',
+      header: t('Base / Revision', 'Base / Revision'),
+      sortValue: (row) => row.fixtureBase || '',
       render: (row) => (
-        <span className="font-mono text-[10px] text-slate-600">{row.fixtureBase || '-'}</span>
+        <div className="space-y-0.5 text-[12px] leading-snug">
+          <p className="break-all font-mono text-[13px] font-bold text-slate-700">{row.fixtureBase || '-'}</p>
+          <p className="text-slate-500">Rev: {row.revision || '-'}</p>
+        </div>
       ),
     },
     {
-      key: 'status',
-      header: t('สถานะ', 'Status'),
-      align: 'center',
-      render: (row) => <StatusBadge status={row.status} label={fixtureStatus(row.status)} />,
+      key: 'usageExp',
+      header: t('Usage / Exp', 'Usage / Exp'),
+      sortValue: (row) => row.usage?.exp || row.usage?.expDate || '',
+      render: (row) => (
+        <div className="space-y-0.5 text-[12px] leading-snug text-slate-700">
+          <p><span className="font-black text-slate-500">Use:</span> {`${row.usage?.current ?? 0}/${row.usage?.max ?? 0}`}</p>
+          <p><span className="font-black text-slate-500">Exp:</span> {row.usage?.exp || row.usage?.expDate || '-'}</p>
+        </div>
+      ),
     },
-  ]
+    {
+      key: 'registered',
+      header: t('ผู้ลงทะเบียน', 'Registered'),
+      sortValue: (row) => {
+        const r = row.registered || {}
+        return [r.name, r.lastname].filter(Boolean).join(' ').trim() || r.empId || ''
+      },
+      render: (row) => {
+        const r = row.registered || {}
+        const name = [r.name, r.lastname].filter(Boolean).join(' ').trim()
+        return (
+          <div className="space-y-0.5 text-[12px] leading-snug">
+            <p className="text-[13px] font-semibold text-slate-700">{name || r.empId || '-'}</p>
+            <p className="text-slate-400">{r.date || '-'}</p>
+          </div>
+        )
+      },
+    },
+  ].map((column) => ({
+    ...column,
+    align: 'left',
+    className: '!px-2.5 !py-3 text-left align-top',
+    headerClassName: '!px-2.5 !whitespace-normal !text-[11px] text-left',
+  }))
 
   return (
     <div className="space-y-4">
       <PageHeader
         eyebrow={t('Fixture', 'Fixture')}
         icon={Boxes}
-        title={t('Fixture Detail', 'Fixture Detail')}
+        title={t('Fixture List', 'Fixture List')}
         actions={
           <>
             <input
@@ -643,7 +718,7 @@ export default function FixtureListPage() {
             size="sm"
             tabs={[
               { value: 'fixture', label: t('Fixture', 'Fixture') },
-              { value: 'list', label: t('Fixture Detail', 'Fixture Detail') },
+              { value: 'list', label: t('Fixture List', 'Fixture List') },
             ]}
           />
           <p className="text-[11px] font-semibold text-slate-400">
@@ -710,6 +785,7 @@ export default function FixtureListPage() {
             <Spinner label={t('กำลังโหลดข้อมูล Fixture…', 'Loading fixture data…')} />
           ) : (
             <DataTable
+              className="fixture-table"
               columns={flatColumns}
               rows={visibleFixtureRows}
               rowKey={(row) => row.sn}
@@ -735,6 +811,9 @@ export default function FixtureListPage() {
                   <th className="sticky left-[78px] top-0 z-30 min-w-[120px] border-b border-r border-slate-200 bg-slate-50 px-2 py-2 text-[10px] font-black uppercase tracking-[0.12em] text-slate-500">
                     {t('Model', 'Model')}
                   </th>
+                  <th className="sticky left-[198px] top-0 z-30 min-w-[112px] border-b border-r border-slate-200 bg-slate-50 px-2 py-2 text-[10px] font-black uppercase tracking-[0.12em] text-slate-500">
+                    {t('Part Rotor No.', 'Part Rotor No.')}
+                  </th>
                   {matrix.positions.map((position) => (
                     <th key={position} className="sticky top-0 z-20 w-[32px] min-w-[32px] border-b border-r border-slate-200 bg-slate-50 px-0 py-1 text-center text-[10px] font-black text-slate-700" title={position} style={{writingMode:'vertical-rl', textOrientation:'mixed', height:'90px'}}>
                       {position}
@@ -750,6 +829,12 @@ export default function FixtureListPage() {
                     </td>
                     <td className="sticky left-[78px] z-10 min-w-[120px] border-r border-slate-100 bg-white px-2 py-1.5 font-mono text-[10px] font-semibold text-slate-600">
                       {row.model || '-'}
+                    </td>
+                    <td
+                      className="sticky left-[198px] z-10 min-w-[112px] border-r border-slate-100 bg-white px-2 py-1.5 font-mono text-[10px] font-semibold text-slate-600"
+                      title={row.partRotorNo || ''}
+                    >
+                      {row.partRotorNo || '-'}
                     </td>
                     {matrix.positions.map((position) => {
                       const sns = row.cell.get(position) || []

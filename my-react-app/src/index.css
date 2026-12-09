@@ -124,6 +124,17 @@
   }
 }
 
+/* Fixture detail: roomy, centered rows with a light zebra pattern. */
+.fixture-table table {
+  min-width: 100%;
+}
+.fixture-table tbody tr:nth-child(even) > td {
+  background-color: #f8fafc;
+}
+.fixture-table tbody tr:hover > td {
+  background-color: #eff6ff;
+}
+
 /* Slim operational scrollbars */
 * {
   scrollbar-width: thin;

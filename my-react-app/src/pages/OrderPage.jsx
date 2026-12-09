@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowRight,
   CheckCircle2,
@@ -9,7 +9,7 @@ import {
   Undo2,
   Wrench,
 } from 'lucide-react'
-import api from '../lib/api'
+import api, { IS_MOCK } from '../lib/api'
 import OrderScanModal from '../components/OrderScanModal'
 import {
   Card,
@@ -65,6 +65,13 @@ const personLabel = (person) => {
   const name = [person.name, person.lastname].filter(Boolean).join(' ').trim()
   return name || person.empId || '-'
 }
+
+/* Realtime (soft) polling: silently re-check for new/changed requests. While the
+ * user is scanning or has a modal open the update is deferred (see below) so the
+ * in-progress work is never refreshed out from under them. */
+const ORDER_POLL_MS = 8000
+const visibleRequestRows = (list) =>
+  (Array.isArray(list) ? list : []).filter((r) => r.status !== 'Done' && r.status !== 'Rejected')
 
 const InfoRow = ({ label, children }) => (
   <div>
@@ -307,6 +314,17 @@ export default function OrderPage({ user }) {
   const [finalPass, setFinalPass] = useState('')
   const [finalName, setFinalName] = useState('')
   const [finalBusy, setFinalBusy] = useState(false)
+  // Realtime refresh state: rows always update immediately when the server
+  // says something changed (SSE) — including while a modal is open. That is
+  // safe because every modal (Information / Accept / Hold-Reject / Scan /
+  // Final verify) works on its own snapshot object, never on `rows`, so a
+  // background refresh re-renders only the card grid behind the modal and
+  // can never close, reset, or alter the work in progress.
+  const [lastSyncAt, setLastSyncAt] = useState(null)
+  const rowsRef = useRef([])
+  const rowsSigRef = useRef('')
+  const refreshInFlightRef = useRef(false)
+  const refreshQueuedRef = useRef(false)
   const { t, ui, requestStatus, requestType } = useLabels()
   const sm = useServerMessage()
 
@@ -330,33 +348,133 @@ export default function OrderPage({ user }) {
     { key: 'verifyInfo', label: t('ผู้ตรวจสอบ (Verify)', 'Verifier (Verify)'), dot: 'bg-emerald-500' },
   ]
 
+  // Apply a fetched list. No-op when nothing changed (keeps the grid from
+  // re-rendering every poll tick), and — when the user has scrolled down —
+  // keeps the card they are looking at anchored in place so a new card
+  // landing at the top cannot shift the layout under them.
+  const applyRequestRows = useCallback((list) => {
+    const next = visibleRequestRows(list)
+    const sig = JSON.stringify(next)
+    setLastSyncAt(new Date())
+    if (sig === rowsSigRef.current) return { changed: false }
+
+    const cards = [...document.querySelectorAll('[data-request-card]')]
+    const anchor = cards.find((el) => el.getBoundingClientRect().bottom > 0)
+    const anchorId = anchor?.dataset.requestCard
+    const anchorTop = anchor?.getBoundingClientRect().top
+    const keepPosition = window.scrollY > 120 && Boolean(anchorId)
+
+    rowsRef.current = next
+    rowsSigRef.current = sig
+    setRows(next)
+
+    if (keepPosition) {
+      requestAnimationFrame(() => {
+        const el = document.querySelector(`[data-request-card="${anchorId}"]`)
+        if (!el) return
+        const dy = el.getBoundingClientRect().top - anchorTop
+        if (Math.abs(dy) > 1) window.scrollBy(0, dy)
+      })
+    }
+    return { changed: true }
+  }, [])
+
+  // Silent refresh — called by the SSE push (instant), the fallback poll,
+  // tab-focus, and right after the user's own actions.
+  // It always applies immediately; only `rows` (the card grid) is replaced,
+  // never any modal state, so an open modal/scan is completely unaffected.
+  // Events arriving mid-fetch are coalesced into one follow-up fetch.
+  // A failed background refresh keeps the current cards and retries next tick.
+  const refreshRequests = useCallback(async () => {
+    if (refreshInFlightRef.current) {
+      refreshQueuedRef.current = true
+      return null
+    }
+    refreshInFlightRef.current = true
+    try {
+      let result = { changed: false }
+      do {
+        refreshQueuedRef.current = false
+        const data = await api.requests()
+        const next = visibleRequestRows(data)
+        if (JSON.stringify(next) === rowsSigRef.current) {
+          setLastSyncAt(new Date())
+          result = { changed: false }
+          continue
+        }
+        const prevIds = new Set(rowsRef.current.map((r) => r.request_id))
+        const freshCount = next.filter((r) => !prevIds.has(r.request_id)).length
+        applyRequestRows(data)
+        if (freshCount > 0) toast.success(t('มีคำขอใหม่เข้ามา', 'New request arrived'))
+        result = { changed: true }
+      } while (refreshQueuedRef.current)
+      return result
+    } catch {
+      // Silent background refresh: keep the cards on screen and retry on the
+      // next event/poll tick instead of replacing the page with an error.
+      return null
+    } finally {
+      refreshInFlightRef.current = false
+    }
+  }, [applyRequestRows, t, toast])
+
   const load = useCallback(async () => {
     try {
       setLoading(true)
       setError('')
       const data = await api.requests()
-      const list = Array.isArray(data) ? data : []
-      setRows(list.filter((r) => r.status !== 'Done' && r.status !== 'Rejected'))
+      applyRequestRows(data)
     } catch (err) {
       setError(err.message)
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [applyRequestRows])
 
   useEffect(() => {
     load()
   }, [load])
 
+  // Post-action refresh (scan confirm, verify, accept, reject, ...): fetch
+  // and apply right away. The server also pushes an SSE event for the same
+  // change, so this mainly covers mock mode / a dropped stream.
   const reloadRows = useCallback(async () => {
-    try {
-      const data = await api.requests()
-      const list = Array.isArray(data) ? data : []
-      setRows(list.filter((r) => r.status !== 'Done' && r.status !== 'Rejected'))
-    } catch (err) {
-      setError(err.message)
+    await refreshRequests()
+  }, [refreshRequests])
+
+  // Realtime push: the server broadcasts `requests-changed` on every Request
+  // create/save, so a new request lands here the instant it is created —
+  // no polling wait, and no modal is ever closed or reset by it (see the
+  // state note above). EventSource reconnects by itself after a hiccup.
+  useEffect(() => {
+    if (IS_MOCK || typeof EventSource === 'undefined') return undefined
+    const source = new EventSource('/api/requests/stream')
+    source.addEventListener('requests-changed', () => {
+      void refreshRequests()
+    })
+    return () => source.close()
+  }, [refreshRequests])
+
+  // Safety net: a slow silent poll while the tab is visible (also covers a
+  // dropped SSE stream), plus an immediate refresh when the tab regains
+  // focus. Unchanged data is a no-op, so this never disturbs the grid.
+  useEffect(() => {
+    const tick = () => {
+      if (document.visibilityState === 'visible') void refreshRequests()
     }
-  }, [])
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void refreshRequests()
+    }
+    const onFocus = () => void refreshRequests()
+    const id = window.setInterval(tick, ORDER_POLL_MS)
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onFocus)
+    return () => {
+      window.clearInterval(id)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [refreshRequests])
 
   const filtered = useMemo(() => {
     if (!filter) return rows
@@ -627,7 +745,7 @@ export default function OrderPage({ user }) {
     <div className="space-y-4">
       <PageHeader eyebrow={t('การดำเนินงาน', 'Operations')} icon={ClipboardList} title={t('ออเดอร์', 'Order')} />
 
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {FILTERS.map((f) => (
           <Button
             key={f.value}
@@ -638,6 +756,17 @@ export default function OrderPage({ user }) {
             {f.label}
           </Button>
         ))}
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-600">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            {t('Realtime', 'Realtime')}
+          </span>
+          {lastSyncAt ? (
+            <span className="text-[11px] font-semibold text-slate-400">
+              {t('อัพเดทล่าสุด', 'Updated')} {formatDateTime(lastSyncAt)}
+            </span>
+          ) : null}
+        </div>
       </div>
 
       {loading ? (
@@ -670,6 +799,7 @@ export default function OrderPage({ user }) {
             return (
               <div
                 key={r.request_id}
+                data-request-card={r.request_id}
                 className={`rounded-2xl shadow-sm border border-slate-200 overflow-hidden flex flex-col min-h-[300px] hover:shadow-md transition-all text-xs ${style.bg}`}
               >
                 {/* Header */}
@@ -763,11 +893,11 @@ export default function OrderPage({ user }) {
                       <p className="text-slate-400 font-bold uppercase text-[9px]">{t('ผู้ขอ', 'Requester')}</p>
                       <p className="font-semibold text-slate-700">{personLabel(r.requestInfo)}</p>
                     </div>
-                    {(r.acceptInfo || r.issueInfo) ? (
+                    {r.acceptInfo ? (
                       <div>
                         <p className="text-slate-400 font-bold uppercase text-[9px]">{t('ช่างที่รับงาน', 'Technician')}</p>
                         <p className="font-semibold text-slate-700">
-                          {personLabel(r.issueInfo || r.acceptInfo)}
+                          {personLabel(r.acceptInfo)}
                         </p>
                       </div>
                     ) : null}

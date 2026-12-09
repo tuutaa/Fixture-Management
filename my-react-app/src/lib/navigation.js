@@ -6,7 +6,6 @@ import {
   PencilLine,
   ScanLine,
   ShoppingCart,
-  Users as UsersIcon,
   Wrench,
 } from 'lucide-react'
 import { ROLE } from './constants'
@@ -97,20 +96,6 @@ export const NAV_GROUPS = [
         hintTh: 'ประวัติการทำรายการ',
         hintEn: 'Transaction history',
         icon: History,
-      },
-    ],
-  },
-  {
-    labelTh: 'ผู้ดูแลระบบ',
-    labelEn: 'ADMIN',
-    items: [
-      {
-        key: 'users',
-        labelTh: 'ผู้ใช้งาน',
-        labelEn: 'Users',
-        hintTh: 'จัดการผู้ใช้งานและสถานะ',
-        hintEn: 'Manage users and status',
-        icon: UsersIcon,
       },
     ],
   },
