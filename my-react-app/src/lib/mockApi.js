@@ -75,7 +75,12 @@ const daysUntil = (value) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null
   const today = new Date()
   today.setHours(0, 0, 0, 0)
-  const target = new Date(`${raw}T00:00:00`)
+  /* Buddhist Era years (2569-…) must be read as Gregorian (2026-…),
+   * mirroring parseDate in format.js / parseDateValue in server.js. */
+  const [yearText, monthText, dayText] = raw.split('-')
+  let year = Number(yearText)
+  if (year > 2400) year -= 543
+  const target = new Date(year, Number(monthText) - 1, Number(dayText))
   if (Number.isNaN(target.getTime())) return null
   return Math.round((target.getTime() - today.getTime()) / 86400000)
 }
@@ -186,7 +191,11 @@ const matchesFilters = (row, filters = {}) => {
   const status = text(filters.status)
   if (status) {
     const allowed = status.split(',').map((value) => norm(value)).filter(Boolean)
-    if (!allowed.includes(norm(row?.status))) return false
+    /* "Expired" is virtual (usage.exp < today), never a stored row.status. */
+    const stored = allowed.filter((value) => value !== 'expired')
+    const expDays = daysUntil(row?.usage?.exp)
+    const expiredMatch = allowed.includes('expired') && expDays !== null && expDays < 0
+    if (!stored.includes(norm(row?.status)) && !expiredMatch) return false
   }
   return true
 }
@@ -595,6 +604,8 @@ const handleDetailOptions = () => {
     models: sortValues([...getDb().models, ...rows.map((row) => row.model)]),
     statuses: sortValues([
       'In Stock', 'In Use', 'Maintenance', 'Scrape', 'PR', 'PR Ready', 'Replaced', 'PM', 'PM Pending',
+      /* Virtual status derived from usage.exp — filter-only, never stored. */
+      'Expired',
       ...rows.map((row) => row.status),
     ]),
     types: sortValues(['Mainline', 'Rotor', 'Winding', 'Function', ...rows.map((row) => row.type)]),
@@ -1637,10 +1648,15 @@ export async function mockRequest(path, { method = 'GET', body } = {}) {
   /* fixtures */
   if (parts[0] === 'fixture-stats' && verb === 'GET') {
     const counts = {}
+    const expiryStats = { expired: 0, expiringIn3Days: 0 }
     for (const fixture of database.fixtures) {
       counts[fixture.status || 'Unknown'] = (counts[fixture.status || 'Unknown'] || 0) + 1
+      const days = daysUntil(fixture.usage?.exp)
+      if (days === null) continue
+      if (days < 0) expiryStats.expired += 1
+      else if (days <= 3) expiryStats.expiringIn3Days += 1
     }
-    return clone({ total: database.fixtures.length, counts })
+    return clone({ total: database.fixtures.length, counts, expiryStats })
   }
   if (parts[0] === 'fixture-details' && verb === 'GET') return clone(database.fixtures)
 

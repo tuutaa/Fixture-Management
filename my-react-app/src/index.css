@@ -124,15 +124,17 @@
   }
 }
 
-/* Fixture detail: roomy, centered rows with a light zebra pattern. */
+/* Fixture detail: row colour comes from the row itself only
+ * (white, or red-50 when expired) — no zebra striping or hover tint
+ * on cells, so consecutive rows of the same state run continuously. */
 .fixture-table table {
   min-width: 100%;
 }
-.fixture-table tbody tr:nth-child(even) > td {
-  background-color: #f8fafc;
-}
-.fixture-table tbody tr:hover > td {
-  background-color: #eff6ff;
+/* Row separators on the cells themselves (slate-300): a row-level
+ * divide line does not paint visibly on red rows in this table, cell
+ * borders do — so every row stays readable on white and red alike. */
+.fixture-table tbody tr > td {
+  border-bottom: 1px solid #cbd5e1;
 }
 
 /* Slim operational scrollbars */

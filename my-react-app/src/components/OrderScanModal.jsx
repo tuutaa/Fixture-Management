@@ -410,6 +410,18 @@ export default function OrderScanModal({ open, request, user, phase = 'issue', o
             </p>
           ) : null}
 
+          {isReturn ? (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-amber-800">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <div>
+                <p className="text-[12px] font-black">fixture room must return only</p>
+                <p className="mt-0.5 text-[11px] font-semibold text-amber-700">
+                  {t('กรุณาคืน Fixture และสแกนคืนเฉพาะที่ Fixture Room เท่านั้น', 'Please return fixtures and scan returns at the Fixture Room only')}
+                </p>
+              </div>
+            </div>
+          ) : null}
+
           {!canScan ? (
             <div className="flex items-start gap-3 rounded-2xl border border-blue-200 bg-blue-50/60 p-4">
               <LockKeyhole className="mt-0.5 h-5 w-5 shrink-0 text-blue-600" />

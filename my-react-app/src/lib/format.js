@@ -7,9 +7,15 @@ export function parseDate(value) {
   const raw = String(value).trim()
   if (!raw) return null
 
-  // Gregorian ISO first
+  // Gregorian ISO first (BE years like 2569-08-12 must fall through to the
+  // Buddhist Era branch below, otherwise they parse as year 2569 AD)
   const iso = new Date(raw)
-  if (!Number.isNaN(iso.getTime()) && /^\d{4}-\d{2}-\d{2}/.test(raw)) return iso
+  if (
+    !Number.isNaN(iso.getTime()) &&
+    /^\d{4}-\d{2}-\d{2}/.test(raw) &&
+    Number(raw.slice(0, 4)) <= 2400
+  )
+    return iso
 
   // Buddhist Era "2568-05-20" -> Gregorian
   const beMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})/)

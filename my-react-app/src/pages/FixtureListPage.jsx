@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   Boxes,
+  CalendarClock,
   PackageCheck,
   RotateCcw,
   Search,
@@ -32,7 +33,7 @@ import Button from '../components/ui/Button'
 import DataTable from '../components/ui/DataTable'
 import Modal from '../components/ui/Modal'
 import SearchableSelect from '../components/ui/SearchableSelect'
-import { cn, daysUntil } from '../lib/format'
+import { cn, daysUntil, expiryState, formatDate } from '../lib/format'
 import { clearFixtureFocus, peekFixtureFocus } from '../lib/navigation'
 import { useToast } from '../components/ui/Toast'
 import { useLabels, useServerMessage } from '../lib/i18n'
@@ -189,6 +190,11 @@ const StatusBadge = ({ status, label }) => {
     </span>
   )
 }
+
+/* Expiry (usage.exp) is independent from the PM 90-day clock, so a row can be
+ * both PM-due and expired. It is shown as its own status chip, never replaces
+ * the stored workflow status. */
+const isExpiredRow = (row) => expiryState(row?.usage?.exp) === 'expired'
 
 export default function FixtureListPage() {
   const { t, fixtureStatus } = useLabels()
@@ -399,26 +405,42 @@ export default function FixtureListPage() {
   }, [details, flat, withPartRotorNo])
 
   const kpi = useMemo(() => {
-    if (stats) {
-      const counts = stats.counts || {}
-      return {
-        total: Number(stats.total) || 0,
-        inUse: Number(counts['In Use']) || 0,
-        inStock: Number(counts['In Stock']) || 0,
-        maintenance: Number(counts.Maintenance) || 0,
-      }
-    }
     const unique = new Map()
     for (const fixture of allFixtures) {
       if (fixture?.sn && !unique.has(fixture.sn)) unique.set(fixture.sn, fixture)
     }
     const rows = [...unique.values()]
+    /* Fallback expiry counts from loaded rows; the stats API numbers
+     * (whole fixtureDetail collection) win when present. */
+    let expired = 0
+    let expiringIn3Days = 0
+    for (const fixture of rows) {
+      const days = daysUntil(fixture.usage?.exp)
+      if (days === null) continue
+      if (days < 0) expired += 1
+      else if (days <= 3) expiringIn3Days += 1
+    }
+    if (stats) {
+      const counts = stats.counts || {}
+      const serverExpiry = stats.expiryStats || {}
+      return {
+        total: Number(stats.total) || 0,
+        inUse: Number(counts['In Use']) || 0,
+        inStock: Number(counts['In Stock']) || 0,
+        maintenance: Number(counts.Maintenance) || 0,
+        expired: typeof serverExpiry.expired === 'number' ? serverExpiry.expired : expired,
+        expiringIn3Days:
+          typeof serverExpiry.expiringIn3Days === 'number' ? serverExpiry.expiringIn3Days : expiringIn3Days,
+      }
+    }
     const countStatus = (status) => rows.filter((fixture) => fixture.status === status).length
     return {
       total: rows.length,
       inUse: countStatus('In Use'),
       inStock: countStatus('In Stock'),
       maintenance: countStatus('Maintenance'),
+      expired,
+      expiringIn3Days,
     }
   }, [stats, allFixtures])
 
@@ -511,9 +533,14 @@ export default function FixtureListPage() {
     return { rows, positions: [...POSITION_ORDER, ...extras], processBy, countBy, standardBy }
   }, [docs, appliedFilters.line, appliedFilters.model, needle, snNeedle, modelPartMap, t])
 
-  const statusValues = valuesFor(detailOptions, 'statuses').length
-    ? valuesFor(detailOptions, 'statuses')
-    : FIXTURE_STATUS_OPTIONS.map((option) => option.value)
+  const statusValues = useMemo(() => {
+    const optionStatuses = valuesFor(detailOptions, 'statuses').length
+      ? valuesFor(detailOptions, 'statuses')
+      : FIXTURE_STATUS_OPTIONS.map((option) => option.value)
+    /* "Expired" is a virtual status (usage.exp) that must always be filterable,
+     * even before the server options include it. */
+    return optionStatuses.includes('Expired') ? optionStatuses : [...optionStatuses, 'Expired']
+  }, [detailOptions])
 
   const filterFields = useMemo(() => {
     const fields = [
@@ -571,7 +598,12 @@ export default function FixtureListPage() {
     {
       key: 'status',
       header: t('สถานะ', 'Status'),
-      render: (row) => <StatusBadge status={row.status} label={fixtureStatus(row.status)} />,
+      render: (row) => (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <StatusBadge status={row.status} label={fixtureStatus(row.status)} />
+          {isExpiredRow(row) ? <StatusBadge status="Expired" label={fixtureStatus('Expired')} /> : null}
+        </div>
+      ),
     },
     {
       key: 'type',
@@ -645,7 +677,12 @@ export default function FixtureListPage() {
       render: (row) => (
         <div className="space-y-0.5 text-[12px] leading-snug text-slate-700">
           <p><span className="font-black text-slate-500">Use:</span> {`${row.usage?.current ?? 0}/${row.usage?.max ?? 0}`}</p>
-          <p><span className="font-black text-slate-500">Exp:</span> {row.usage?.exp || row.usage?.expDate || '-'}</p>
+          <p>
+            <span className="font-black text-slate-500">Exp:</span>
+            <span className={cn(isExpiredRow(row) && 'font-bold text-red-600')}>
+              {row.usage?.exp || row.usage?.expDate || '-'}
+            </span>
+          </p>
         </div>
       ),
     },
@@ -662,7 +699,7 @@ export default function FixtureListPage() {
         return (
           <div className="space-y-0.5 text-[12px] leading-snug">
             <p className="text-[13px] font-semibold text-slate-700">{name || r.empId || '-'}</p>
-            <p className="text-slate-400">{r.date || '-'}</p>
+            <p className="text-slate-400">{formatDate(r.date)}</p>
           </div>
         )
       },
@@ -703,11 +740,13 @@ export default function FixtureListPage() {
         }
       />
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
         <StatCard label={t('Fixture', 'Fixture')} value={kpi.total.toLocaleString()} hint={t('Fixture ทั้งหมดในระบบ', 'All fixtures in the system')} icon={Boxes} tone="blue" />
         <StatCard label={fixtureStatus('In Use')} value={kpi.inUse.toLocaleString()} hint={t('ติดตั้งใช้งานอยู่ที่ไลน์ผลิต', 'Installed and in use on the production line')} icon={Activity} tone="red" />
         <StatCard label={fixtureStatus('In Stock')} value={kpi.inStock.toLocaleString()} hint={t('พร้อมใช้งานในคลัง', 'Ready for use in stock')} icon={PackageCheck} tone="emerald" />
-        <StatCard label={t('PM และซ่อมบำรุง', 'PM & Maintenance')} value={kpi.maintenance.toLocaleString()} hint={t('รอ PM / ซ่อมบำรุง', 'Awaiting PM / maintenance')} icon={Wrench} tone="orange" />
+        <StatCard label={t('PM และซ่อมบำรุง', 'PM & Maintenance')} value={kpi.maintenance.toLocaleString()} hint={t('รอ PM / ซ่อมบำรุง', 'Awaiting PM / maintenance')} icon={Wrench} tone="purple" />
+        <StatCard label={t('หมดอายุใน 3 วัน', 'Expire in 3 days')} value={kpi.expiringIn3Days.toLocaleString()} hint={t('จะหมดอายุภายใน 3 วัน (รวมวันนี้)', 'Expires within 3 days (incl. today)')} icon={CalendarClock} tone="orange" />
+        <StatCard label={t('หมดอายุแล้ว', 'Expired')} value={kpi.expired.toLocaleString()} hint={t('เลยกำหนด usage.exp แล้ว', 'Past usage.exp')} icon={TriangleAlert} tone="red" />
       </div>
 
       <Card className="p-4">
@@ -793,6 +832,8 @@ export default function FixtureListPage() {
               dense
               emptyIcon={Boxes}
               emptyTitle={t('ไม่พบ Fixture', 'No fixtures found')}
+              rowClassName={(row) => (isExpiredRow(row) ? 'bg-red-50' : '')}
+              dividedRows="divide-y divide-slate-300"
             />
           )}
         </Card>

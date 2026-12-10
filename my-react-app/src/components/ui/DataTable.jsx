@@ -28,6 +28,8 @@ export default function DataTable({
   className,
   footerNote,
   embedded = false,
+  rowClassName,
+  dividedRows = true,
 }) {
   const { t } = useLanguage()
   const [sort, setSort] = useState(initialSort)
@@ -141,17 +143,29 @@ export default function DataTable({
                 })}
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody
+              className={
+                dividedRows
+                  ? typeof dividedRows === 'string'
+                    ? dividedRows
+                    : 'divide-y divide-slate-100'
+                  : undefined
+              }
+            >
               {pageRows.map((row, index) => {
                 const key = rowKey(row)
                 const isSelected = selectedKey !== undefined && String(selectedKey) === String(key)
+                const rowCls = typeof rowClassName === 'function' ? rowClassName(row) : rowClassName
                 return (
                   <tr
                     key={key ?? index}
                     onClick={onRowClick ? () => onRowClick(row) : undefined}
                     className={cn(
                       'transition-colors',
-                      'bg-white',
+                      /* Custom rowClassName replaces the default white row
+                       * background (cn is a plain join, so both bg classes
+                       * together would leave the winner to CSS order). */
+                      rowCls || 'bg-white',
                       onRowClick && 'cursor-pointer hover:bg-slate-50/70',
                       isSelected && 'bg-blue-50/70 hover:bg-blue-50',
                     )}

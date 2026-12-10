@@ -390,9 +390,14 @@ export default function EditFixturePage({ user }) {
       return next
     })
 
-  const statusValues = valuesFor(fieldOptions, 'statuses').length
-    ? valuesFor(fieldOptions, 'statuses')
-    : FIXTURE_STATUS_OPTIONS.map((option) => option.value)
+  const statusValues = (() => {
+    const values = valuesFor(fieldOptions, 'statuses').length
+      ? valuesFor(fieldOptions, 'statuses')
+      : FIXTURE_STATUS_OPTIONS.map((option) => option.value)
+    /* "Expired" is virtual (derived from usage.exp) and filter-only here;
+     * the Fixture Detail page exposes the same option. */
+    return values.includes('Expired') ? values : [...values, 'Expired']
+  })()
 
   // Every filter is a populated dropdown — no free-text fields in the filter zone.
   const lineFilterOptions = useMemo(() => toOptions(valuesFor(fieldOptions, 'lines')), [fieldOptions])

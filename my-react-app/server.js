@@ -176,6 +176,8 @@ const FIXTURE_STATUS_VALUES = [
   'PR',
   'PR Ready',
   'Replaced',
+  /* Virtual status: derived from usage.exp, never stored on a fixture. */
+  'Expired',
 ]
 
 /* fixtureDetail { sn, line, model, status, type, step, process, position, usage, registered, fixtureBase, revision } */
@@ -382,10 +384,40 @@ const addDaysInput = (date, days) => {
   return `${base.getFullYear()}-${String(base.getMonth() + 1).padStart(2, '0')}-${String(base.getDate()).padStart(2, '0')}`
 }
 
-const daysUntil = (value) => {
+/* Mirrors src/lib/format.js parseDate: Buddhist Era ISO dates (e.g.
+ * 2569-08-12) and DD/MM/YYYY values occur in usage.exp, and plain
+ * `new Date(value)` would read a BE year as AD 2569 — never expired. */
+const parseDateValue = (value) => {
   if (!value) return null
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return null
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value
+  const raw = String(value).trim()
+  if (!raw) return null
+  const iso = new Date(raw)
+  if (
+    !Number.isNaN(iso.getTime()) &&
+    /^\d{4}-\d{2}-\d{2}/.test(raw) &&
+    Number(raw.slice(0, 4)) <= 2400
+  )
+    return iso
+  const beMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (beMatch && Number(beMatch[1]) > 2400) {
+    const year = Number(beMatch[1]) - 543
+    const parsed = new Date(`${year}-${beMatch[2]}-${beMatch[3]}T00:00:00`)
+    if (!Number.isNaN(parsed.getTime())) return parsed
+  }
+  const dmy = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/)
+  if (dmy) {
+    let year = Number(dmy[3])
+    if (year > 2400) year -= 543
+    const parsed = new Date(year, Number(dmy[2]) - 1, Number(dmy[1]))
+    if (!Number.isNaN(parsed.getTime())) return parsed
+  }
+  return Number.isNaN(iso.getTime()) ? null : iso
+}
+
+const daysUntil = (value) => {
+  const date = parseDateValue(value)
+  if (!date) return null
   const today = new Date()
   today.setHours(0, 0, 0, 0)
   const target = new Date(date)
@@ -503,13 +535,29 @@ const updateFixtureInfoBySn = async (sn, set) => {
 const matchesText = (value, needle) =>
   !needle || String(value ?? '').toLowerCase().includes(String(needle).toLowerCase())
 
+const isExpiredFixture = (row) => {
+  const days = daysUntil(row?.usage?.exp)
+  return days !== null && days < 0
+}
+
 const matchesFixtureFilters = (
   row,
   { line, model, status, sn, type, step, process, position, storage, fixtureBase, revision } = {},
 ) => {
   if (line && !matchesText(row.line, line)) return false
   if (model && !matchesText(row.model, model)) return false
-  if (status && !String(status).split(',').includes(row.status)) return false
+  /* Status is an OR list. "Expired" is a virtual status derived from usage.exp,
+   * so it can coexist with the stored workflow status (e.g. PM + Expired). */
+  if (status) {
+    const wanted = String(status)
+      .split(',')
+      .map((value) => value.trim())
+      .filter(Boolean)
+    const statusMatch = wanted.some((value) =>
+      value.toLowerCase() === 'expired' ? isExpiredFixture(row) : value === row.status,
+    )
+    if (!statusMatch) return false
+  }
   if (!matchesText(row.sn, sn)) return false
   if (!matchesText(row.type, type)) return false
   if (!matchesText(row.step, step)) return false
@@ -1174,15 +1222,26 @@ app.get(
 app.get(
   '/api/fixture-stats',
   asyncRoute(async (_req, res) => {
-    const [total, grouped] = await Promise.all([
+    const [total, grouped, expRows] = await Promise.all([
       FixtureDetail.countDocuments({}),
       FixtureDetail.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
+      FixtureDetail.find({}, 'usage.exp').lean(),
     ])
     const counts = {}
     for (const row of grouped) {
       counts[row._id || 'Unknown'] = row.count
     }
-    res.json({ total, counts })
+    /* Expiry KPIs share the badge/filter rule: usage.exp < today is expired,
+     * 0–3 days out (incl. today) is expiring soon. Days via daysUntil, so
+     * Buddhist Era exps are read correctly here too. */
+    const expiryStats = { expired: 0, expiringIn3Days: 0 }
+    for (const row of expRows) {
+      const days = daysUntil(row.usage?.exp)
+      if (days === null) continue
+      if (days < 0) expiryStats.expired += 1
+      else if (days <= 3) expiryStats.expiringIn3Days += 1
+    }
+    res.json({ total, counts, expiryStats })
   }),
 )
 

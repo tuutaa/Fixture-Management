@@ -86,6 +86,13 @@ export const FIXTURE_STATUS_TONE = {
     chip: 'bg-purple-50 text-purple-700 ring-purple-600/10',
     dot: 'bg-purple-500',
   },
+  /* Virtual status derived from usage.exp — badge/filter only, never stored.
+   * Same light-red theme as Scrape/PR badges, not a solid fill. */
+  Expired: {
+    label: 'Expired',
+    chip: 'bg-red-50 text-red-700 ring-red-600/10',
+    dot: 'bg-red-500',
+  },
 }
 
 /* Request status: Waiting -> Accepted -> Issued -> Done */
