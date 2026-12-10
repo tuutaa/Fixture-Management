@@ -88,6 +88,30 @@ const emptyForm = {
   registeredDate: '',
 }
 
+/* Carry-over edit loop: after a successful Save we remember only the diff
+ * (fields the user actually changed) and pre-fill that diff onto the next
+ * fixture's form. The values stay unsaved until the user presses Save on
+ * that fixture; saving recomputes the diff, so changing a carried value
+ * starts a new pattern. Fixture Base is locked per fixture and never carried. */
+const CARRY_FORM_KEYS = Object.keys(emptyForm).filter((key) => key !== 'fixtureBase')
+
+const diffFormPatch = (fromForm, toForm) => {
+  const patch = {}
+  for (const key of CARRY_FORM_KEYS) {
+    if (String(fromForm?.[key] ?? '') !== String(toForm?.[key] ?? '')) patch[key] = toForm?.[key]
+  }
+  return patch
+}
+
+const applyFormPatch = (baseForm, patch) => {
+  if (!patch || !Object.keys(patch).length) return baseForm
+  const next = { ...baseForm }
+  for (const key of CARRY_FORM_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(patch, key)) next[key] = patch[key]
+  }
+  return next
+}
+
 const formFromFixture = (fixture) => ({
   line: fixture?.line || '',
   model: fixture?.model || '',
@@ -188,6 +212,9 @@ export default function EditFixturePage({ user }) {
   const [fixture, setFixture] = useState(null)
   const [form, setForm] = useState(emptyForm)
   const [originalForm, setOriginalForm] = useState(emptyForm)
+  const [carryPatch, setCarryPatch] = useState({})
+  const [carrySourceSn, setCarrySourceSn] = useState('')
+  const carryPatchRef = useRef({})
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState(null)
@@ -323,12 +350,13 @@ export default function EditFixturePage({ user }) {
       setLoading(true)
       try {
         const data = await api.fixture(value)
-        const nextForm = formFromFixture(data.fixture)
+        const baseForm = formFromFixture(data.fixture)
+        const nextForm = applyFormPatch(baseForm, carryPatchRef.current)
         scrollToEditorRef.current = true
         setBlocked4MMessage('')
         setFixture(data.fixture)
         setForm(nextForm)
-        setOriginalForm(nextForm)
+        setOriginalForm(baseForm)
         setHistoryLoading(true)
         api.history({ sn: data.fixture?.sn || value, limit: 50 })
           .then((events) => setFixtureHistory(Array.isArray(events) ? events : []))
@@ -355,6 +383,15 @@ export default function EditFixturePage({ user }) {
     setOriginalForm(emptyForm)
     setFixtureHistory([])
     setBlocked4MMessage('')
+  }
+
+  /* Reset clears both the pending form edits and the remembered carry-over
+   * pattern, so the next fixture starts from its own saved values only. */
+  const resetCarryOver = () => {
+    carryPatchRef.current = {}
+    setCarryPatch({})
+    setCarrySourceSn('')
+    setForm(originalForm)
   }
 
   // Keep the server's 409 message on screen (not just in a toast) until a later
@@ -498,6 +535,15 @@ export default function EditFixturePage({ user }) {
         return t(th, en)
       }),
     [dirtyFields, t],
+  )
+
+  const carrySummary = useMemo(
+    () =>
+      Object.keys(carryPatch).map((key) => {
+        const [th, en] = FIELD_LABELS[key] || [key, key]
+        return t(th, en)
+      }),
+    [carryPatch, t],
   )
 
   const dirtyClass = (key) =>
@@ -675,6 +721,13 @@ export default function EditFixturePage({ user }) {
       }
       const data = await api.updateFixture(fixture.sn, payload)
       const savedForm = formFromFixture(data.fixture)
+      /* Remember exactly what changed on this save. The same diff will be
+       * pre-filled onto the next fixture's form (unsaved) until the user
+       * saves there (recomputing the pattern) or presses Reset. */
+      const nextPatch = diffFormPatch(originalForm, savedForm)
+      carryPatchRef.current = nextPatch
+      setCarryPatch(nextPatch)
+      setCarrySourceSn(fixture.sn)
       setBlocked4MMessage('')
       setFixture(data.fixture)
       setForm(savedForm)
@@ -1076,7 +1129,7 @@ export default function EditFixturePage({ user }) {
                               {formatDateTime(item.date)}
                             </span>
                           </div>
-                          <p className="text-[10px] text-slate-500">{item.detail || '-'}</p>
+                          <p className="text-[10px] text-slate-500">{item.detail ? sm(item.detail) : '-'}</p>
                         </li>
                       ))}
                     </ol>
@@ -1110,6 +1163,20 @@ export default function EditFixturePage({ user }) {
                   desc={t('ช่องที่เปลี่ยนจะถูกไฮไลต์สีเหลืองก่อนบันทึก', 'Changed fields are highlighted in yellow before saving')}
                   className="mb-4"
                 />
+
+                {carrySummary.length > 0 ? (
+                  <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-2 text-[11px] font-bold text-blue-800">
+                    <Info className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {t('จำค่าที่แก้ล่าสุดไว้:', 'Remembered last edits:')}
+                      {carrySourceSn ? ` (${carrySourceSn})` : ''}
+                    </span>
+                    <span className="font-mono">{carrySummary.join(' · ')}</span>
+                    <span className="font-medium text-blue-600">
+                      {t('— จะเติมให้ตัวถัดไปแบบยังไม่บันทึก กด Save ถึงจะบันทึกจริง, Reset = เริ่มใหม่', '— pre-filled on the next fixture until Save; Reset starts over')}
+                    </span>
+                  </div>
+                ) : null}
 
                 {dirtyFields.size > 0 ? (
                   <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] font-bold text-amber-800">
@@ -1284,8 +1351,8 @@ export default function EditFixturePage({ user }) {
                       type="button"
                       variant="secondary"
                       icon={RotateCcw}
-                      onClick={() => setForm(originalForm)}
-                      disabled={busy || dirtyFields.size === 0}
+                      onClick={resetCarryOver}
+                      disabled={busy || (dirtyFields.size === 0 && carrySummary.length === 0)}
                     >
                       {t('ย้อนกลับ', 'Reset')}
                     </Button>

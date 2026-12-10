@@ -126,18 +126,30 @@ export const REQUEST_STATUS_TONE = {
   },
 }
 
-/* Request type per flow: Change Model | Replace | Breakdown */
+/* Request type per flow: Change Model | Replace | Breakdown.
+ * label/hintTh are the Thai shown in Thai mode; the English comes from
+ * value/hintEn via RequestPage's t(). */
 export const REQUEST_TYPES = [
-  { value: 'Change Model', label: 'เปลี่ยนรุ่น (Change Model)', hint: 'MainLine / Rotor → Compare Model A → B' },
-  { value: 'Breakdown', label: 'Fixture เสีย (Breakdown)', hint: 'Verify → Issue Spare / PM & Maintenance' },
+  {
+    value: 'Change Model',
+    label: 'เปลี่ยนโมเดล',
+    hintTh: 'ไลน์หลัก / โรเตอร์ → เปรียบเทียบโมเดล A → B',
+    hintEn: 'MainLine / Rotor → Compare Model A → B',
+  },
+  {
+    value: 'Breakdown',
+    label: 'ฟิกซ์เจอร์เสีย',
+    hintTh: 'ตรวจสอบ → จ่ายตัวสำรอง / PM และซ่อมบำรุง',
+    hintEn: 'Verify → Issue Spare / PM & Maintenance',
+  },
 ]
 
 /* Request process type (must-have): mainline / rotor / winding / function */
 export const PROCESS_TYPES = [
-  { value: 'Mainline', label: 'Mainline' },
-  { value: 'Rotor', label: 'Rotor' },
-  { value: 'Winding', label: 'Winding' },
-  { value: 'Function', label: 'Function' },
+  { value: 'Mainline', label: 'เมนไลน์ (Mainline)' },
+  { value: 'Rotor', label: 'โรเตอร์ (Rotor)' },
+  { value: 'Winding', label: 'ไวน์ดิง (Winding)' },
+  { value: 'Function', label: 'ฟังก์ชัน (Function)' },
 ]
 
 /* Fixture `type` stores legacy lowercase values; display them like the Request page. */
@@ -160,15 +172,15 @@ export const buildProcessTypeOptions = (values = []) => {
 
 /* Register/Edit status options (canonical values used by the flow) */
 export const FIXTURE_STATUS_OPTIONS = [
-  { value: 'In Stock', label: 'In Stock (Instock)' },
-  { value: 'In Use', label: 'In Use (Inuse)' },
+  { value: 'In Stock', label: 'ในสต็อก (In Stock)' },
+  { value: 'In Use', label: 'ใช้งานที่ไลน์ (In Use)' },
   { value: 'PM', label: 'PM (รอทำซ่อมบำรุง)' },
-  { value: 'PM Pending', label: 'PM Pending (รอ Admin อนุมัติ)' },
-  { value: 'Maintenance', label: 'PM / Breakdown (Maintenance)' },
-  { value: 'Scrape', label: 'Scrap (Scrape)' },
-  { value: 'PR', label: 'Change Model / Need PR' },
-  { value: 'PR Ready', label: 'Already have PR' },
-  { value: 'Replaced', label: 'Replacement' },
+  { value: 'PM Pending', label: 'PM Pending (รอแอดมินอนุมัติ)' },
+  { value: 'Maintenance', label: 'ซ่อมบำรุง (Maintenance)' },
+  { value: 'Scrape', label: 'สแครป (Scrape)' },
+  { value: 'PR', label: 'ต้อง PR (เปลี่ยนโมเดล)' },
+  { value: 'PR Ready', label: 'มี PR แล้ว (PR Ready)' },
+  { value: 'Replaced', label: 'เปลี่ยนตัวใหม่ (Replaced)' },
 ]
 
 /* Order lifecycle, must-have: Accept / Reject / Hold → Issue → Verify */

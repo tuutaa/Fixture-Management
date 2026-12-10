@@ -1,5 +1,37 @@
 export const cn = (...parts) => parts.filter(Boolean).join(' ')
 
+/* Dates follow the UI language (LanguageContext owns the choice and mirrors
+ * it to localStorage['app_lang']): Thai shows Thai month abbreviations with
+ * the Buddhist year (10 ธ.ค. 2569, Latin digits), English keeps the previous
+ * en-GB style (10 Dec 2026). formatDate & friends are plain functions used
+ * all over the app, so they resolve the language from storage / the setter
+ * below instead of taking a lang argument at every call site. */
+const normalizeUiLang = (value) =>
+  value === 'ENG' || value === 'en' || value === 'eng' || value === 'EN' ? 'ENG' : 'TH'
+
+let uiLang = 'TH'
+try {
+  uiLang = normalizeUiLang(globalThis.localStorage?.getItem('app_lang'))
+} catch {
+  /* no storage available (e.g. node tests) — keep the TH default */
+}
+
+export function setUiLang(lang) {
+  uiLang = normalizeUiLang(lang)
+}
+
+export function getUiLang() {
+  try {
+    const stored = globalThis.localStorage?.getItem('app_lang')
+    if (stored) return normalizeUiLang(stored)
+  } catch {
+    /* fall through to the in-memory value */
+  }
+  return uiLang
+}
+
+const dateLocale = () => (getUiLang() === 'TH' ? 'th-TH-u-nu-latn' : 'en-GB')
+
 export function parseDate(value) {
   if (!value) return null
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value
@@ -40,7 +72,19 @@ export function parseDate(value) {
 export function formatDate(value, fallback = '-') {
   const date = parseDate(value)
   if (!date) return fallback
-  return new Intl.DateTimeFormat('en-GB', {
+  return new Intl.DateTimeFormat(dateLocale(), {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(date)
+}
+
+/* Date + weekday, e.g. "พ. 10 ธ.ค. 2569" / "Wed, 10 Dec 2026". */
+export function formatDateLong(value, fallback = '-') {
+  const date = parseDate(value)
+  if (!date) return fallback
+  return new Intl.DateTimeFormat(dateLocale(), {
+    weekday: 'short',
     day: '2-digit',
     month: 'short',
     year: 'numeric',
@@ -50,7 +94,7 @@ export function formatDate(value, fallback = '-') {
 export function formatDateTime(value, fallback = '-') {
   const date = parseDate(value)
   if (!date) return fallback
-  return new Intl.DateTimeFormat('en-GB', {
+  return new Intl.DateTimeFormat(dateLocale(), {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
@@ -62,12 +106,23 @@ export function formatDateTime(value, fallback = '-') {
 export function formatTime(value, fallback = '-') {
   const date = parseDate(value)
   if (!date) return fallback
-  return new Intl.DateTimeFormat('en-GB', {
+  return new Intl.DateTimeFormat(dateLocale(), {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
     hour12: false,
   }).format(date)
+}
+
+/* Rewrites ISO / DD/MM/YYYY dates embedded in free text (server messages,
+ * history details authored as "…ถึง 2026-12-20") to the UI language's date
+ * style. Full ISO datetimes (with a T suffix) are left untouched. */
+export function localizeDatesInText(text) {
+  if (typeof text !== 'string' || !text) return text
+  return text.replace(
+    /\b\d{4}-\d{2}-\d{2}(?![T\d])|\b\d{1,2}\/\d{1,2}\/\d{4}\b/g,
+    (match) => formatDate(match, match),
+  )
 }
 
 export function formatDuration(ms, t = (th) => th) {
@@ -96,7 +151,8 @@ export function daysUntil(value) {
 export function expiryState(value) {
   const days = daysUntil(value)
   if (days === null) return 'none'
-  if (days < 0) return 'expired'
+  /* Expiring today already counts as expired (not "within 3 days"). */
+  if (days <= 0) return 'expired'
   if (days <= 3) return 'near'
   return 'valid'
 }

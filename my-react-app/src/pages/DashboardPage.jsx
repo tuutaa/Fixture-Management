@@ -10,16 +10,13 @@ import {
   Boxes,
   CalendarClock,
   PackageCheck,
-  RefreshCw,
   Wrench,
 } from 'lucide-react'
 import api from '../lib/api'
 import { Card, ErrorState, PageHeader, Spinner, StatCard } from '../components/ui/Card'
-import Button from '../components/ui/Button'
 import { FixtureStatusBadge } from '../components/ui/Badge'
 import { cn, formatDate, formatDateTime } from '../lib/format'
 import { useLabels, useServerMessage } from '../lib/i18n'
-import { setFixtureFocus } from '../lib/navigation'
 
 /* Order-card badge palette: Waiting / Progress / Hold / Verify-Done.
  * Expired → red, In Use → blue, Maintenance → orange, In Stock → emerald. */
@@ -96,11 +93,12 @@ const num = (value) => {
 
 const pct = (value, total) => (total > 0 ? Math.round((num(value) / total) * 100) : 0)
 
-const remainingLabel = (days, t, ui) => {
+const remainingLabel = (days, t, ui, isExp = false) => {
   if (days === null || days === undefined || !Number.isFinite(Number(days))) return ui('noDate')
   const value = Number(days)
   if (value < 0) return t(`เกิน ${Math.abs(value)} วัน`, `${Math.abs(value)} days overdue`)
-  if (value === 0) return ui('dueToday')
+  /* Fixtures expiring today already count as expired; PM due today does not. */
+  if (value === 0) return isExp ? ui('expiredKpi') : ui('dueToday')
   return t(`อีก ${value} วัน`, `${value} days left`)
 }
 
@@ -184,39 +182,31 @@ const EmptyLine = ({ children }) => (
 
 /* --------------------------------- Page -------------------------------- */
 
-export default function DashboardPage({ onNavigate }) {
+/* Dashboard is read-only display only: nothing on this page is clickable
+ * (no navigation, no refresh, no row actions). Filtering lives on the
+ * Fixture Detail page itself (its KPI cards). */
+export default function DashboardPage() {
   const { t, ui, fixtureStatus, pmState } = useLabels()
   const sm = useServerMessage()
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
-  const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
 
-  const load = useCallback(async (initial = false) => {
+  const load = useCallback(async () => {
     try {
-      if (initial) setLoading(true)
-      else setRefreshing(true)
+      setLoading(true)
       setError('')
       setData(await api.dashboard())
     } catch (err) {
       setError(err.message)
     } finally {
       setLoading(false)
-      setRefreshing(false)
     }
   }, [])
 
   useEffect(() => {
-    load(true)
+    load()
   }, [load])
-
-  const openFixtures = useCallback(
-    (focus = {}) => {
-      setFixtureFocus(focus)
-      onNavigate?.('fixtures')
-    },
-    [onNavigate],
-  )
 
   const summary = useMemo(() => {
     const counts = data?.counts || {}
@@ -243,21 +233,21 @@ export default function DashboardPage({ onNavigate }) {
   const statusSegments = useMemo(() => {
     const source = data?.statusOverview || {}
     return [
-      { key: 'expired', label: ui('expiredKpi'), value: num(source.expired), color: COLORS.red, focus: { expiry: 'expired' } },
-      { key: 'inUse', label: fixtureStatus('In Use'), value: num(source.inUse), color: COLORS.blue, focus: { status: 'In Use' } },
-      { key: 'inStock', label: fixtureStatus('In Stock'), value: num(source.inStock), color: COLORS.emerald, focus: { status: 'In Stock' } },
-      { key: 'maintenance', label: fixtureStatus('Maintenance'), value: num(source.maintenance), color: COLORS.orange, focus: { status: 'Maintenance' } },
-      { key: 'other', label: t('อื่นๆ', 'Other'), value: num(source.other), color: COLORS.slate, focus: {} },
+      { key: 'expired', label: ui('expiredKpi'), value: num(source.expired), color: COLORS.red },
+      { key: 'inUse', label: fixtureStatus('In Use'), value: num(source.inUse), color: COLORS.blue },
+      { key: 'inStock', label: fixtureStatus('In Stock'), value: num(source.inStock), color: COLORS.emerald },
+      { key: 'maintenance', label: fixtureStatus('Maintenance'), value: num(source.maintenance), color: COLORS.orange },
+      { key: 'other', label: t('อื่นๆ', 'Other'), value: num(source.other), color: COLORS.slate },
     ]
   }, [data, fixtureStatus, t, ui])
 
   const expiryRows = useMemo(() => {
     const source = data?.expiryOverview || {}
     return [
-      { key: 'expired', label: ui('expiredKpi'), value: num(source.expired), color: COLORS.red, focus: { expiry: 'expired' } },
-      { key: 'within3', label: ui('within3Days'), value: num(source.within3), color: COLORS.amber, focus: { expiry: 'expiring3' } },
-      { key: 'within7', label: ui('within7Days'), value: num(source.within7), color: COLORS.orange, focus: { expiry: 'expiring7' } },
-      { key: 'normal', label: ui('normal'), value: num(source.normal), color: COLORS.emerald, focus: {} },
+      { key: 'expired', label: ui('expiredKpi'), value: num(source.expired), color: COLORS.red },
+      { key: 'within3', label: ui('within3Days'), value: num(source.within3), color: COLORS.amber },
+      { key: 'within7', label: ui('within7Days'), value: num(source.within7), color: COLORS.orange },
+      { key: 'normal', label: ui('normal'), value: num(source.normal), color: COLORS.emerald },
     ]
   }, [data, ui])
 
@@ -278,16 +268,16 @@ export default function DashboardPage({ onNavigate }) {
   )
 
   if (loading) return <Spinner label={t('กำลังโหลดข้อมูล…', 'Loading…')} />
-  if (error) return <ErrorState message={sm(error)} onRetry={() => load(false)} />
+  if (error) return <ErrorState message={sm(error)} onRetry={load} />
   if (!data) return null
 
   const kpis = [
-    { label: ui('totalFixtures'), value: summary.total, hint: ui('allLines'), icon: Boxes, tone: 'blue', focus: {} },
-    { label: ui('inUseKpi'), value: summary.inUse, hint: t(`${pct(summary.inUse, summary.total)}% ของทั้งหมด`, `${pct(summary.inUse, summary.total)}% of fleet`), icon: Activity, tone: 'blue', focus: { status: 'In Use' } },
-    { label: ui('inStockKpi'), value: summary.stock, hint: ui('readyToIssue'), icon: PackageCheck, tone: 'emerald', focus: { status: 'In Stock' } },
-    { label: ui('maintenanceKpi'), value: summary.maintenance, hint: ui('inRepairQueue'), icon: Wrench, tone: 'orange', focus: { status: 'Maintenance' } },
-    { label: ui('expired3Kpi'), value: summary.expiringSoon, hint: ui('expiringSoonHint'), icon: CalendarClock, tone: 'amber', focus: { expiry: 'expiring3' } },
-    { label: ui('expiredKpi'), value: summary.expired, hint: ui('alreadyExpiredHint'), icon: AlertTriangle, tone: 'red', focus: { expiry: 'expired' } },
+    { label: ui('totalFixtures'), value: summary.total, hint: ui('allLines'), icon: Boxes, tone: 'blue' },
+    { label: ui('inUseKpi'), value: summary.inUse, hint: t(`${pct(summary.inUse, summary.total)}% ของทั้งหมด`, `${pct(summary.inUse, summary.total)}% of fleet`), icon: Activity, tone: 'blue' },
+    { label: ui('inStockKpi'), value: summary.stock, hint: ui('readyToIssue'), icon: PackageCheck, tone: 'emerald' },
+    { label: ui('maintenanceKpi'), value: summary.maintenance, hint: ui('inRepairQueue'), icon: Wrench, tone: 'orange' },
+    { label: ui('expired3Kpi'), value: summary.expiringSoon, hint: ui('expiringSoonHint'), icon: CalendarClock, tone: 'amber' },
+    { label: ui('expiredKpi'), value: summary.expired, hint: ui('alreadyExpiredHint'), icon: AlertTriangle, tone: 'red' },
   ]
 
   return (
@@ -300,11 +290,6 @@ export default function DashboardPage({ onNavigate }) {
           'สถานะ Fixture, กำหนด PM/หมดอายุ และงานที่ต้องโฟกัสแบบเรียลไทม์',
           'Live fixture status, PM/expiry dates, and the work that needs attention',
         )}
-        actions={
-          <Button variant="secondary" icon={RefreshCw} disabled={refreshing} onClick={() => load(false)}>
-            {ui('refresh')}
-          </Button>
-        }
       />
 
       {/* 6 KPI cards */}
@@ -317,7 +302,6 @@ export default function DashboardPage({ onNavigate }) {
             hint={kpi.hint}
             icon={kpi.icon}
             tone={kpi.tone}
-            onClick={() => openFixtures(kpi.focus)}
             className="p-3 sm:p-3.5"
           />
         ))}
@@ -330,17 +314,15 @@ export default function DashboardPage({ onNavigate }) {
             <DonutChart segments={statusSegments} total={summary.total} centerLabel={ui('totalFixtures')} />
             <div className="grid w-full flex-1 grid-cols-1 gap-1.5">
               {statusSegments.map((segment) => (
-                <button
+                <div
                   key={segment.key}
-                  type="button"
-                  onClick={() => openFixtures(segment.focus)}
-                  className="flex w-full items-center gap-2 rounded-lg border border-slate-100 bg-white px-2 py-1.5 text-left transition-colors hover:border-slate-300 hover:bg-slate-50/70"
+                  className="flex w-full items-center gap-2 rounded-lg border border-slate-100 bg-white px-2 py-1.5 text-left"
                 >
                   <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: segment.color }} />
                   <span className="min-w-0 flex-1 truncate text-[10px] font-bold text-slate-600">{segment.label}</span>
                   <span className="font-mono text-[10px] font-black text-slate-900">{segment.value.toLocaleString()}</span>
                   <span className="w-8 text-right text-[9px] font-bold text-slate-400">{pct(segment.value, summary.total)}%</span>
-                </button>
+                </div>
               ))}
             </div>
           </div>
@@ -350,11 +332,9 @@ export default function DashboardPage({ onNavigate }) {
           <div className="flex h-full flex-col">
             <div className="space-y-2">
               {expiryRows.map((row) => (
-                <button
+                <div
                   key={row.key}
-                  type="button"
-                  onClick={() => openFixtures(row.focus)}
-                  className="flex w-full items-center gap-2 rounded-lg px-1 py-0.5 text-left hover:bg-slate-50"
+                  className="flex w-full items-center gap-2 rounded-lg px-1 py-0.5 text-left"
                 >
                   <span className="w-[104px] shrink-0 truncate text-[10px] font-bold text-slate-600 sm:w-[126px]">{row.label}</span>
                   <span className="h-2 flex-1 overflow-hidden rounded-full bg-slate-100">
@@ -367,7 +347,7 @@ export default function DashboardPage({ onNavigate }) {
                     {row.value.toLocaleString()}
                   </span>
                   <span className="w-7 shrink-0 text-right text-[9px] font-bold text-slate-400">{pct(row.value, summary.total)}%</span>
-                </button>
+                </div>
               ))}
             </div>
             <div className="mt-auto flex flex-wrap gap-x-3 gap-y-1 border-t border-slate-100 pt-2 text-[9px] font-semibold text-slate-500">
@@ -386,15 +366,6 @@ export default function DashboardPage({ onNavigate }) {
           title={ui('attentionRequired')}
           icon={AlertTriangle}
           className="min-h-[260px]"
-          action={
-            <button
-              type="button"
-              onClick={() => openFixtures({ sns: attentionRows.map((row) => row.sn) })}
-              className="shrink-0 rounded-lg px-2 py-1 text-[9px] font-black text-blue-600 hover:bg-blue-50"
-            >
-              {ui('viewAll')}
-            </button>
-          }
         >
           <div className="h-full overflow-auto rounded-lg border border-slate-100">
             {attentionRows.length === 0 ? (
@@ -409,12 +380,11 @@ export default function DashboardPage({ onNavigate }) {
                     <th className="px-2 py-1.5">{ui('currentStatus')}</th>
                     <th className="px-2 py-1.5">{ui('pmExpDate')}</th>
                     <th className="px-2 py-1.5">{ui('remainingDays')}</th>
-                    <th className="px-2 py-1.5">{ui('action')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {attentionRows.map((row) => (
-                    <tr key={`${row.sn}-${row.severity}`} className="hover:bg-slate-50/70">
+                    <tr key={`${row.sn}-${row.severity}`}>
                       <td className="px-2 py-1.5">
                         <p className="font-mono font-black text-slate-800">{row.sn}</p>
                         <p className="truncate text-[8px] font-bold text-slate-400">
@@ -435,16 +405,7 @@ export default function DashboardPage({ onNavigate }) {
                         num(row.daysLeft) < 0 ? 'text-rose-600' : num(row.daysLeft) <= 3 ? 'text-amber-600' : 'text-slate-600',
                       )}
                       >
-                        {remainingLabel(row.daysLeft, t, ui)}
-                      </td>
-                      <td className="px-2 py-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openFixtures({ sn: row.sn })}
-                          className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-blue-600 hover:border-blue-200 hover:bg-blue-50"
-                        >
-                          {ui('view')}
-                        </button>
+                        {remainingLabel(row.daysLeft, t, ui, row.dateType === 'exp')}
                       </td>
                     </tr>
                   ))}
@@ -459,15 +420,6 @@ export default function DashboardPage({ onNavigate }) {
           title={ui('recentActivity')}
           icon={Activity}
           className="min-h-[260px]"
-          action={
-            <button
-              type="button"
-              onClick={() => onNavigate?.('history')}
-              className="shrink-0 rounded-lg px-2 py-1 text-[9px] font-black text-blue-600 hover:bg-blue-50"
-            >
-              {ui('viewAll')}
-            </button>
-          }
         >
           <div className="h-full overflow-auto rounded-lg border border-slate-100">
             {activities.length === 0 ? (
@@ -487,7 +439,7 @@ export default function DashboardPage({ onNavigate }) {
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {activities.map((item) => (
-                    <tr key={item.id} className="hover:bg-slate-50/70">
+                    <tr key={item.id}>
                       <td className="whitespace-nowrap px-2 py-1.5 font-mono text-[9px] text-slate-500">{item.time}</td>
                       <td className="px-2 py-1.5 font-mono font-black text-slate-800">{item.sn}</td>
                       <td className="max-w-[180px] px-2 py-1.5">
@@ -496,7 +448,7 @@ export default function DashboardPage({ onNavigate }) {
                           {item.action}
                         </span>
                         {item.detail ? (
-                          <p className="truncate text-[8px] text-slate-400" title={item.detail}>{item.detail}</p>
+                          <p className="truncate text-[8px] text-slate-400" title={item.detail}>{sm(item.detail)}</p>
                         ) : null}
                       </td>
                       <td className="max-w-[92px] truncate px-2 py-1.5 text-slate-600" title={item.user}>{item.user}</td>

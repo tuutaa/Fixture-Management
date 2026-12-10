@@ -124,6 +124,8 @@ export const api = {
   fixtureStats: (signal) => request('/fixture-stats', { signal }),
   fixtureDetails: (signal) => request('/fixture-details', { signal }),
   fixture: (sn) => request(`/fixtures/${encodeURIComponent(sn)}`),
+  fixtureTraceability: (sn, signal) =>
+    request(`/fixtures/${encodeURIComponent(sn)}/traceability`, { signal }),
   createFixture: (payload) => request('/fixtures', { method: 'POST', body: payload }),
   updateFixture: (sn, payload) =>
     request(`/fixtures/${encodeURIComponent(sn)}`, { method: 'PUT', body: payload }),

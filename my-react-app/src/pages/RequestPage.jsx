@@ -322,7 +322,7 @@ export default function RequestPage({ user }) {
                     key={type.value}
                     type="button"
                     aria-pressed={activeType}
-                    title={t(type.hint, type.hint)}
+                    title={t(type.hintTh, type.hintEn)}
                     onClick={() => setForm((c) => ({
                       ...c,
                       type: type.value,
@@ -352,7 +352,7 @@ export default function RequestPage({ user }) {
                         {t(type.label, type.value)}
                       </span>
                       <span className={`mt-1 block text-[11px] font-medium leading-relaxed ${activeType ? 'text-blue-700/80' : 'text-slate-500'}`}>
-                        {t(type.hint, type.hint)}
+                        {t(type.hintTh, type.hintEn)}
                       </span>
                     </span>
                     {activeType ? <CheckCircle2 className="h-5 w-5 shrink-0 text-blue-600" strokeWidth={2.4} /> : null}

@@ -132,14 +132,14 @@ const pmOverdueDays = (fixture) => {
 /* Dashboard read models mirror server.js and reuse the same expiry / PM rules. */
 const expiryBucketOf = (days) => {
   if (days === null) return 'normal'
-  if (days < 0) return 'expired'
+  if (days <= 0) return 'expired'
   if (days <= 3) return 'within3'
   if (days <= 7) return 'within7'
   return 'normal'
 }
 
 const attentionSeverityOf = (fixture, expDays, pmDays) => {
-  if (expDays !== null && expDays < 0) return 'expired'
+  if (expDays !== null && expDays <= 0) return 'expired'
   if (expDays !== null && expDays <= 3) return 'expiring3'
   if (pmDays > 0) return 'pmOverdue'
   if (fixture.status === 'Maintenance') return 'maintenance'
@@ -191,10 +191,10 @@ const matchesFilters = (row, filters = {}) => {
   const status = text(filters.status)
   if (status) {
     const allowed = status.split(',').map((value) => norm(value)).filter(Boolean)
-    /* "Expired" is virtual (usage.exp < today), never a stored row.status. */
+    /* "Expired" is virtual (usage.exp <= today), never a stored row.status. */
     const stored = allowed.filter((value) => value !== 'expired')
     const expDays = daysUntil(row?.usage?.exp)
-    const expiredMatch = allowed.includes('expired') && expDays !== null && expDays < 0
+    const expiredMatch = allowed.includes('expired') && expDays !== null && expDays <= 0
     if (!stored.includes(norm(row?.status)) && !expiredMatch) return false
   }
   return true
@@ -313,6 +313,271 @@ const flattenListed = (filters = {}) => {
 
 const findRequest = (requestId) =>
   getDb().requests.find((item) => same(item.request_id, requestId)) || null
+
+/* Traceability aggregation — mirrors the server endpoint so the Fixture
+ * Detail modal behaves identically in mock mode. */
+const TRACE_OPEN_STATUSES = ['Waiting', 'Accepted', 'Progress', 'Hold', 'Verify', 'In Progress']
+const traceCategoryOf = (action = '') => {
+  const value = String(action || '')
+  if (/issue|return/i.test(value)) return 'movement'
+  if (/breakdown|maintenance/i.test(value)) return 'repair'
+  if (/pm|4m/i.test(value)) return 'pm'
+  if (/register|edit|delete/i.test(value)) return 'admin'
+  return 'order'
+}
+const tracePersonOf = (person) =>
+  person
+    ? {
+        empId: text(person.empId || person.userId),
+        name: text(person.name),
+        lastname: text(person.lastname || person.lastName),
+        date: person.date || '',
+      }
+    : null
+const traceInvolvementOf = (request, sn) => {
+  const key = scanKey(sn)
+  const roles = new Set()
+  const listHas = (arr) => (arr || []).some((value) => scanKey(value) === key)
+  if (listHas(request.items)) roles.add('planned')
+  if (listHas(request.scannedIssue)) roles.add('issued')
+  if (listHas(request.returnedItems)) roles.add('returned')
+  if (listHas(request.maintenanceSns)) roles.add('maintenance')
+  const breakdown = (request.breakdownItems || []).find((item) => scanKey(item?.sn) === key) || null
+  if (breakdown) roles.add('broken')
+  const scanMatches = (request.scanMatches || []).filter((match) =>
+    [match?.sn, match?.scannedSn, match?.planSn].some((value) => scanKey(value) === key),
+  )
+  for (const match of scanMatches) {
+    const scannedKey = scanKey(match?.scannedSn || match?.sn)
+    const planKey = scanKey(match?.planSn)
+    if (match?.action === 'issue') {
+      if (scannedKey === key) {
+        roles.add('issued')
+        if (planKey && planKey !== key) roles.add('spareIssued')
+      }
+      if (planKey === key && scannedKey !== key) roles.add('replacedBy')
+    }
+    if (match?.action === 'return' && (scannedKey === key || planKey === key)) roles.add('returned')
+  }
+  return roles.size ? { roles: [...roles], breakdown, scanMatches } : null
+}
+const buildFixtureTraceability = (rawFixture) => {
+  const fixture = clone(rawFixture)
+  const snKey = scanKey(fixture.sn)
+  const requests = (getDb().requests || [])
+    .map((request) => {
+      const involvement = traceInvolvementOf(request, fixture.sn)
+      if (!involvement) return null
+      return clone({
+        ...request,
+        roles: involvement.roles,
+        breakdown: involvement.breakdown,
+        scanMatches: involvement.scanMatches,
+        isOpen: TRACE_OPEN_STATUSES.includes(request.status),
+      })
+    })
+    .filter(Boolean)
+    .sort((a, b) => {
+      if (a.isOpen !== b.isOpen) return a.isOpen ? -1 : 1
+      return String(b.queueDate || b.request_id || '').localeCompare(String(a.queueDate || a.request_id || ''))
+    })
+  const requestIds = new Set(requests.map((request) => request.request_id))
+  const historyRows = (getDb().history || [])
+    .filter((row) => scanKey(row.sn) === snKey || requestIds.has(row.request_id))
+    .sort((a, b) => new Date(a.date || 0).getTime() - new Date(b.date || 0).getTime())
+  const exactKeys = new Set(
+    historyRows
+      .filter((row) => scanKey(row.sn) === snKey)
+      .map((row) => `${row.request_id || ''}|${row.action || ''}`),
+  )
+  const timeline = []
+  for (const row of historyRows) {
+    const exact = scanKey(row.sn) === snKey
+    if (!exact && exactKeys.has(`${row.request_id || ''}|${row.action || ''}`)) continue
+    timeline.push({
+      _id: row._id,
+      source: 'history',
+      date: row.date || null,
+      category: traceCategoryOf(row.action),
+      action: row.action || '',
+      detail: row.detail || '',
+      actor: tracePersonOf(row),
+      request_id: row.request_id || '',
+      pm_run_id: row.pm_run_id || '',
+      line: row.line || '',
+      model: row.model || '',
+      sn: row.sn || '',
+    })
+  }
+  const historyHas = (requestId, pattern) =>
+    timeline.some(
+      (event) => event.source === 'history' && event.request_id === requestId && pattern.test(event.action || ''),
+    )
+  for (const request of requests) {
+    const requestId = request.request_id
+    if (
+      (request.roles.includes('issued') || request.roles.includes('spareIssued')) &&
+      !historyHas(requestId, /issue/i)
+    ) {
+      timeline.push({
+        _id: `derived-issue-${requestId}`,
+        source: 'request',
+        date: request.issueInfo?.date || null,
+        category: 'movement',
+        action: 'Issue (Scan)',
+        detail: `จ่าย ${fixture.sn} ออกตามใบงาน ${requestId} → ใช้ที่ ${request.line || '-'}`,
+        actor: tracePersonOf(request.issueInfo),
+        request_id: requestId,
+        pm_run_id: '',
+        line: request.line || '',
+        model: request.currentModel || '',
+        sn: fixture.sn,
+      })
+    }
+    if (request.roles.includes('returned') && !historyHas(requestId, /return/i)) {
+      const approvals = Array.isArray(request.returnApprovals) ? request.returnApprovals : []
+      const lastApproval = approvals[approvals.length - 1]
+      timeline.push({
+        _id: `derived-return-${requestId}`,
+        source: 'request',
+        date: lastApproval?.date || request.verifyInfo?.date || request.maintenanceRequestedAt || null,
+        category: 'movement',
+        action: 'Return (Verify)',
+        detail: `รับคืน ${fixture.sn} ตามใบงาน ${requestId} (บันทึกจากใบงาน)`,
+        actor: tracePersonOf(request.verifyInfo),
+        request_id: requestId,
+        pm_run_id: '',
+        line: request.line || '',
+        model: request.currentModel || '',
+        sn: fixture.sn,
+      })
+    }
+    if (request.roles.includes('broken') && !historyHas(requestId, /breakdown|maintenance/i)) {
+      timeline.push({
+        _id: `derived-breakdown-${requestId}`,
+        source: 'request',
+        date: request.acceptInfo?.date || request.requestInfo?.date || null,
+        category: 'repair',
+        action: 'Breakdown',
+        detail: `แจ้งเสีย ${fixture.sn} ตามใบงาน ${requestId}${request.breakdown?.symptom ? ` — ${request.breakdown.symptom}` : ''}`,
+        actor: tracePersonOf(request.acceptInfo || request.requestInfo),
+        request_id: requestId,
+        pm_run_id: '',
+        line: request.line || '',
+        model: request.currentModel || '',
+        sn: fixture.sn,
+      })
+    }
+  }
+  const timeOf = (event) => (event?.date ? new Date(event.date).getTime() : Number.POSITIVE_INFINITY)
+  timeline.sort((a, b) => timeOf(a) - timeOf(b))
+  const lastOf = (pattern) => [...timeline].reverse().find((event) => pattern.test(event.action || ''))?.date || null
+  const summary = {
+    issueCount: timeline.filter((event) => /issue/i.test(event.action || '')).length,
+    returnCount: timeline.filter((event) => /return/i.test(event.action || '')).length,
+    breakdownCount: requests.filter((request) => request.roles.includes('broken')).length,
+    repairEventCount: timeline.filter((event) => event.category === 'repair').length,
+    pmOkCount: timeline.filter((event) => event.action === 'PM OK').length,
+    pmNgCount: timeline.filter((event) => event.action === 'PM NG').length,
+    lastIssueAt: lastOf(/issue/i),
+    lastReturnAt: lastOf(/return/i),
+    lastActivityAt: [...timeline].reverse().find((event) => event.date)?.date || null,
+  }
+  const pmGroups = new Map()
+  for (const event of timeline.filter((item) => item.category === 'pm')) {
+    const key = event.pm_run_id || (event.request_id ? `request:${event.request_id}` : 'general')
+    if (!pmGroups.has(key)) pmGroups.set(key, { id: key, pm_run_id: event.pm_run_id || '', events: [] })
+    pmGroups.get(key).events.push(event)
+  }
+  const pmRuns = [...pmGroups.values()]
+    .map((group) => {
+      const events = [...group.events].sort((a, b) => timeOf(a) - timeOf(b))
+      const outcomeEvent = [...events].reverse().find((event) => ['PM OK', 'PM NG'].includes(event.action))
+      return {
+        ...group,
+        events,
+        startedAt: events.find((event) => event.date)?.date || null,
+        endedAt: [...events].reverse().find((event) => event.date)?.date || null,
+        outcome: outcomeEvent?.action || '',
+      }
+    })
+    .sort((a, b) => timeOf({ date: b.endedAt }) - timeOf({ date: a.endedAt }))
+  const repairs = requests
+    .filter((request) => request.roles.includes('broken') || request.roles.includes('maintenance'))
+    .map((request) => ({
+      request_id: request.request_id,
+      status: request.status,
+      type: request.type,
+      line: request.line || '',
+      model: request.currentModel || '',
+      symptom: request.breakdown?.symptom || request.desc || '',
+      actionTaken: [
+        request.issueAction,
+        ...(request.scanMatches || [])
+          .filter((match) => match.action === 'issue' && text(match.note))
+          .map((match) => text(match.note)),
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      issuedSns: request.scannedIssue || [],
+      spareSns: (request.scannedIssue || []).filter((value) => scanKey(value) !== snKey),
+      maintenancePending: Boolean(request.maintenancePending),
+      maintenanceRequestedAt: request.maintenanceRequestedAt || null,
+      maintenanceCompletedAt: request.maintenanceCompletedAt || null,
+      roles: request.roles,
+    }))
+  const openRequests = requests.filter((request) => request.isOpen)
+  const activeIssueRequest =
+    openRequests.find((request) => request.roles.includes('issued') || request.roles.includes('spareIssued')) ||
+    null
+  const activeRepairRequest =
+    openRequests.find((request) => request.roles.includes('broken') || request.roles.includes('maintenance')) ||
+    null
+  let currentKind = 'in-stock'
+  if (fixture.status === 'In Use') currentKind = 'in-use'
+  else if (['Maintenance', 'PM', 'PM Pending'].includes(fixture.status)) currentKind = 'maintenance'
+  else if (ORDER_STATUSES.includes(fixture.status)) currentKind = 'order'
+  const currentState = {
+    kind: currentKind,
+    status: fixture.status || '',
+    line: text(fixture.usage?.usedLine) || text(fixture.line),
+    model: text(fixture.usage?.currentModel) || text(fixture.model),
+    changeModel: text(fixture.usage?.changeModel),
+    since: text(fixture.usage?.inUseAt) || text(fixture.pmStartDate),
+    requestId:
+      (currentKind === 'maintenance'
+        ? activeRepairRequest?.request_id
+        : activeIssueRequest?.request_id || activeRepairRequest?.request_id) || '',
+    outstanding: currentKind === 'in-use',
+    hasOpenRequest: openRequests.length > 0,
+    openRequestIds: openRequests.map((request) => request.request_id),
+    lastIssueAt: summary.lastIssueAt,
+    lastReturnAt: summary.lastReturnAt,
+  }
+  const expiryDays = daysUntil(fixture.usage?.exp)
+  const snapshot = {
+    ...fixture,
+    isExpired: expiryDays !== null && expiryDays <= 0,
+    expiryInDays: expiryDays,
+    pmStartDate: pmStartDateOf(fixture),
+    pmDueDate: pmDueDateOf(fixture),
+    pmDueInDays: daysUntil(pmDueDateOf(fixture)),
+    pmOverdueDays: pmOverdueDays(fixture),
+    pmStates: pmStateOf(fixture),
+    needs4M: needs4MDocument(fixture),
+  }
+  return {
+    success: true,
+    sn: fixture.sn,
+    fixture: snapshot,
+    currentState,
+    summary,
+    requests,
+    timeline,
+    pmRuns,
+    repairs,
+  }
+}
 
 const planForRequest = (request) => {
   if (!request) return []
@@ -1653,7 +1918,7 @@ export async function mockRequest(path, { method = 'GET', body } = {}) {
       counts[fixture.status || 'Unknown'] = (counts[fixture.status || 'Unknown'] || 0) + 1
       const days = daysUntil(fixture.usage?.exp)
       if (days === null) continue
-      if (days < 0) expiryStats.expired += 1
+      if (days <= 0) expiryStats.expired += 1
       else if (days <= 3) expiryStats.expiringIn3Days += 1
     }
     return clone({ total: database.fixtures.length, counts, expiryStats })
@@ -1701,6 +1966,11 @@ export async function mockRequest(path, { method = 'GET', body } = {}) {
       return clone(rows)
     }
     if (verb === 'POST' && !parts[1]) return clone(handleCreateFixture(body))
+    if (verb === 'GET' && parts[1] && parts[2] === 'traceability') {
+      const fixture = findFixture(decodeURIComponent(parts[1]))
+      if (!fixture) fail('ไม่พบ Serial Number นี้ในระบบ', 404)
+      return clone(buildFixtureTraceability(fixture))
+    }
     if (verb === 'GET' && parts[1]) {
       const fixture = findFixture(decodeURIComponent(parts[1]))
       if (!fixture) fail('ไม่พบ Serial Number นี้ในระบบ', 404)
@@ -2203,10 +2473,10 @@ export async function mockRequest(path, { method = 'GET', body } = {}) {
 
       const expDays = daysUntil(fixture.usage?.exp)
       const pmDays = pmOverdueDays(fixture)
-      if (expDays !== null && expDays >= 0 && expDays <= 3) expiryStats.expiringIn3Days += 1
-      if (expDays !== null && expDays < 0) expiryStats.expired += 1
+      if (expDays !== null && expDays >= 1 && expDays <= 3) expiryStats.expiringIn3Days += 1
+      if (expDays !== null && expDays <= 0) expiryStats.expired += 1
       expiryOverview[expiryBucketOf(expDays)] += 1
-      if (expDays !== null && expDays < 0) statusOverview.expired += 1
+      if (expDays !== null && expDays <= 0) statusOverview.expired += 1
       else if (fixture.status === 'In Use') statusOverview.inUse += 1
       else if (fixture.status === 'In Stock') statusOverview.inStock += 1
       else if (fixture.status === 'Maintenance') statusOverview.maintenance += 1

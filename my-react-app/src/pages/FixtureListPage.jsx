@@ -3,6 +3,7 @@ import {
   Activity,
   Boxes,
   CalendarClock,
+  ChevronRight,
   PackageCheck,
   RotateCcw,
   Search,
@@ -17,7 +18,6 @@ import {
   EmptyState,
   ErrorState,
   PageHeader,
-  SectionHeader,
   Spinner,
   StatCard,
 } from '../components/ui/Card'
@@ -25,13 +25,13 @@ import {
   FIXTURE_STATUS_OPTIONS,
   buildProcessTypeOptions,
   fixtureTone,
-  processTypeLabel,
 } from '../lib/constants'
-import { FormField, Input } from '../components/ui/Field'
+import { InputSm } from '../components/ui/Field'
 import Tabs from '../components/ui/Tabs'
 import Button from '../components/ui/Button'
 import DataTable from '../components/ui/DataTable'
 import Modal from '../components/ui/Modal'
+import FixtureTraceabilityModal from '../components/FixtureTraceabilityModal'
 import SearchableSelect from '../components/ui/SearchableSelect'
 import { cn, daysUntil, expiryState, formatDate } from '../lib/format'
 import { clearFixtureFocus, peekFixtureFocus } from '../lib/navigation'
@@ -193,8 +193,9 @@ const StatusBadge = ({ status, label }) => {
 
 /* Expiry (usage.exp) is independent from the PM 90-day clock, so a row can be
  * both PM-due and expired. It is shown as its own status chip, never replaces
- * the stored workflow status. */
-const isExpiredRow = (row) => expiryState(row?.usage?.exp) === 'expired'
+ * the stored workflow status. Expiring today already counts as expired
+ * (expiryState: days <= 0), so the badge, red row, KPI and filter all agree. */
+const isExpiredRow = (row) => expiryState(row?.usage?.exp || row?.usage?.expDate) === 'expired'
 
 export default function FixtureListPage() {
   const { t, fixtureStatus } = useLabels()
@@ -226,6 +227,16 @@ export default function FixtureListPage() {
   const focusLoadedRef = useRef(false)
   const [importing, setImporting] = useState(false)
   const [pendingImport, setPendingImport] = useState(null)
+  const [selectedTraceSn, setSelectedTraceSn] = useState('')
+  /* Which KPI card preset is currently applied (highlight), '' = none/manual. */
+  const [kpiPreset, setKpiPreset] = useState(() => {
+    if (initialFocus?.expiry === 'expired') return 'expired'
+    if (initialFocus?.expiry === 'expiring3') return 'expiring3'
+    if (initialFocus?.status === 'In Use') return 'inUse'
+    if (initialFocus?.status === 'In Stock') return 'inStock'
+    if (initialFocus?.status === 'Maintenance') return 'maintenance'
+    return ''
+  })
 
   const load = useCallback(async () => {
     try {
@@ -279,6 +290,10 @@ export default function FixtureListPage() {
     })
 
   const runSearch = () => {
+    /* Manual Search takes over from any KPI preset / dashboard focus. */
+    setKpiPreset('')
+    setFocusExpiry('')
+    setFocusSns([])
     setAppliedFilters(filters)
     fetchFixtureRows(filters)
   }
@@ -289,7 +304,41 @@ export default function FixtureListPage() {
     setQuery('')
     setFocusExpiry('')
     setFocusSns([])
+    setKpiPreset('total')
     fetchFixtureRows(EMPTY_FILTERS)
+  }
+
+  /* Clicking a KPI card applies that preset immediately (no Search press):
+   * status presets go through the server filter (Expired is virtual there),
+   * while "Expire in 3 days" has no status equivalent so it keeps using the
+   * client-side expiry window (1..3 days; expiring today counts as expired). */
+  const applyKpiFilter = (preset) => {
+    setView('fixture')
+    setQuery('')
+    setFocusSns([])
+    setKpiPreset(preset)
+    if (preset === 'expiring3') {
+      setFilters(EMPTY_FILTERS)
+      setAppliedFilters(EMPTY_FILTERS)
+      setFocusExpiry('expiring3')
+      fetchFixtureRows(EMPTY_FILTERS)
+      return
+    }
+    const status =
+      preset === 'inUse'
+        ? 'In Use'
+        : preset === 'inStock'
+          ? 'In Stock'
+          : preset === 'maintenance'
+            ? 'Maintenance'
+            : preset === 'expired'
+              ? 'Expired'
+              : ''
+    const values = { ...EMPTY_FILTERS, ...(status ? { status } : {}) }
+    setFilters(values)
+    setAppliedFilters(values)
+    setFocusExpiry('')
+    fetchFixtureRows(values)
   }
 
   const handleImportFile = async (event) => {
@@ -417,7 +466,7 @@ export default function FixtureListPage() {
     for (const fixture of rows) {
       const days = daysUntil(fixture.usage?.exp)
       if (days === null) continue
-      if (days < 0) expired += 1
+      if (days <= 0) expired += 1
       else if (days <= 3) expiringIn3Days += 1
     }
     if (stats) {
@@ -454,8 +503,8 @@ export default function FixtureListPage() {
       if (snSet && !snSet.has(String(row.sn || '').toLowerCase())) return false
       if (!focusExpiry) return true
       const days = daysUntil(row.usage?.exp)
-      if (focusExpiry === 'expired') return days !== null && days < 0
-      if (focusExpiry === 'expiring3') return days !== null && days >= 0 && days <= 3
+      if (focusExpiry === 'expired') return days !== null && days <= 0
+      if (focusExpiry === 'expiring3') return days !== null && days >= 1 && days <= 3
       if (focusExpiry === 'expiring7') return days !== null && days >= 4 && days <= 7
       return true
     }).map(withPartRotorNo)
@@ -587,69 +636,84 @@ export default function FixtureListPage() {
     return fields
   }, [detailOptions, fixtureStatus, filters.process, storageLocations, statusValues, t])
 
+  const activeFilterCount = filterFields.filter((field) => String(filters[field.key] || '').trim()).length
+
+  /* Slim filter cell: tiny fixed-height label + fixed-height control, and
+   * every cell the same width (no spans), so all boxes line up evenly. */
+  const renderFilterField = (field) => (
+    <div key={field.key} className="flex h-full min-w-0 flex-col">
+      <label className="mb-0.5 ml-0.5 block h-4 shrink-0 truncate text-[9px] font-black uppercase leading-4 tracking-[0.14em] text-slate-400">
+        {field.label}
+      </label>
+      {field.kind === 'text' ? (
+        <InputSm
+          className="!mt-auto !h-9 !py-0 font-mono !text-xs"
+          value={filters[field.key] || ''}
+          onChange={(event) => setFilter(field.key, event.target.value)}
+          placeholder={field.placeholder}
+        />
+      ) : (
+        <SearchableSelect
+          size="sm"
+          className="!mt-auto !h-9 !py-0 !text-xs"
+          value={filters[field.key]}
+          onChange={(value) => setFilter(field.key, value)}
+          options={field.options}
+          placeholder={t('ทั้งหมด', 'All')}
+          clearable
+        />
+      )}
+    </div>
+  )
+
   const flatColumns = [
     {
       key: 'sn',
       header: t('Serial Number', 'Serial Number'),
       render: (row) => (
-        <span className="break-all font-mono text-[13px] font-black text-slate-900">{row.sn}</span>
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation()
+            setSelectedTraceSn(row.sn)
+          }}
+          className="inline-flex max-w-full items-center gap-1 text-left font-mono text-[13px] font-black text-slate-900 transition-colors hover:text-blue-700"
+          aria-label={t(`ดูรายละเอียด ${row.sn}`, `View details for ${row.sn}`)}
+        >
+          <span className="break-all">{row.sn}</span>
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-blue-500" />
+        </button>
       ),
     },
     {
       key: 'status',
       header: t('สถานะ', 'Status'),
       render: (row) => (
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-nowrap items-center gap-1.5 whitespace-nowrap">
           <StatusBadge status={row.status} label={fixtureStatus(row.status)} />
           {isExpiredRow(row) ? <StatusBadge status="Expired" label={fixtureStatus('Expired')} /> : null}
         </div>
       ),
     },
     {
-      key: 'type',
-      header: t('Process Type', 'Process Type'),
+      key: 'lineModel',
+      header: t('Line • Model', 'Line • Model'),
+      sortValue: (row) => `${row.line || ''} ${row.model || ''}`,
       render: (row) => (
-        <span className="text-[12px] font-semibold leading-snug text-slate-700">{processTypeLabel(row.type) || '-'}</span>
-      ),
-    },
-    {
-      key: 'line',
-      header: t('Line', 'Line'),
-      render: (row) => (
-        <span className="text-[13px] font-bold text-slate-800">{row.line || '-'}</span>
-      ),
-    },
-    {
-      key: 'model',
-      header: t('Model', 'Model'),
-      render: (row) => (
-        <span className="break-all font-mono text-[12px] leading-snug text-slate-700">{row.model || '-'}</span>
-      ),
-    },
-    {
-      key: 'partRotorNo',
-      header: t('Part Rotor No.', 'Part Rotor No.'),
-      sortValue: (row) => row.partRotorNo || '',
-      width: '10%',
-      render: (row) => (
-        <span
-          className="break-all font-mono text-[12px] font-semibold leading-snug text-slate-700"
-          title={row.partRotorNo || ''}
-        >
-          {row.partRotorNo || '-'}
+        <span className="text-[12px] font-bold leading-snug text-slate-800">
+          {row.line || '-'}
+          {row.model ? <span className="font-mono font-semibold text-slate-600"> • {row.model}</span> : null}
         </span>
       ),
     },
     {
       key: 'processInfo',
-      header: t('Step / Process / Position', 'Step / Process / Position'),
+      header: t('Step • Process • Position', 'Step • Process • Position'),
       sortValue: (row) => `${row.step || ''} ${row.process || ''} ${row.position || ''}`,
       render: (row) => (
-        <div className="space-y-0.5 text-[12px] leading-snug text-slate-700">
-          <p><span className="font-black text-slate-500">Step:</span> {row.step || '-'}</p>
-          <p><span className="font-black text-slate-500">Process:</span> {row.process || '-'}</p>
-          <p><span className="font-black text-slate-500">Position:</span> {row.position || '-'}</p>
-        </div>
+        <span className="text-[12px] leading-snug text-slate-700">
+          {[row.step, row.process, row.position].filter(Boolean).join(' • ') || '-'}
+        </span>
       ),
     },
     {
@@ -660,46 +724,24 @@ export default function FixtureListPage() {
       ),
     },
     {
-      key: 'baseRevision',
-      header: t('Base / Revision', 'Base / Revision'),
-      sortValue: (row) => row.fixtureBase || '',
-      render: (row) => (
-        <div className="space-y-0.5 text-[12px] leading-snug">
-          <p className="break-all font-mono text-[13px] font-bold text-slate-700">{row.fixtureBase || '-'}</p>
-          <p className="text-slate-500">Rev: {row.revision || '-'}</p>
-        </div>
-      ),
-    },
-    {
-      key: 'usageExp',
-      header: t('Usage / Exp', 'Usage / Exp'),
+      key: 'exp',
+      header: t('หมดอายุ (Exp)', 'Exp'),
       sortValue: (row) => row.usage?.exp || row.usage?.expDate || '',
-      render: (row) => (
-        <div className="space-y-0.5 text-[12px] leading-snug text-slate-700">
-          <p><span className="font-black text-slate-500">Use:</span> {`${row.usage?.current ?? 0}/${row.usage?.max ?? 0}`}</p>
-          <p>
-            <span className="font-black text-slate-500">Exp:</span>
-            <span className={cn(isExpiredRow(row) && 'font-bold text-red-600')}>
-              {row.usage?.exp || row.usage?.expDate || '-'}
-            </span>
-          </p>
-        </div>
-      ),
-    },
-    {
-      key: 'registered',
-      header: t('ผู้ลงทะเบียน', 'Registered'),
-      sortValue: (row) => {
-        const r = row.registered || {}
-        return [r.name, r.lastname].filter(Boolean).join(' ').trim() || r.empId || ''
-      },
       render: (row) => {
-        const r = row.registered || {}
-        const name = [r.name, r.lastname].filter(Boolean).join(' ').trim()
+        const expDays = daysUntil(row.usage?.exp || row.usage?.expDate)
+        const dueOrExpired = expDays !== null && expDays <= 0
         return (
-          <div className="space-y-0.5 text-[12px] leading-snug">
-            <p className="text-[13px] font-semibold text-slate-700">{name || r.empId || '-'}</p>
-            <p className="text-slate-400">{formatDate(r.date)}</p>
+          <div className="text-[12px] leading-snug text-slate-700">
+            <span className={cn(dueOrExpired && 'font-bold text-red-600')}>
+              {formatDate(row.usage?.exp || row.usage?.expDate)}
+            </span>
+            {expDays !== null ? (
+              <span className={cn('ml-1 text-[11px]', dueOrExpired ? 'font-bold text-red-600' : 'text-slate-400')}>
+                {expDays <= 0
+                  ? t('หมดอายุแล้ว', 'Expired')
+                  : t(`อีก ${expDays} วัน`, `${expDays}d left`)}
+              </span>
+            ) : null}
           </div>
         )
       },
@@ -741,12 +783,12 @@ export default function FixtureListPage() {
       />
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-        <StatCard label={t('Fixture', 'Fixture')} value={kpi.total.toLocaleString()} hint={t('Fixture ทั้งหมดในระบบ', 'All fixtures in the system')} icon={Boxes} tone="blue" />
-        <StatCard label={fixtureStatus('In Use')} value={kpi.inUse.toLocaleString()} hint={t('ติดตั้งใช้งานอยู่ที่ไลน์ผลิต', 'Installed and in use on the production line')} icon={Activity} tone="red" />
-        <StatCard label={fixtureStatus('In Stock')} value={kpi.inStock.toLocaleString()} hint={t('พร้อมใช้งานในคลัง', 'Ready for use in stock')} icon={PackageCheck} tone="emerald" />
-        <StatCard label={t('PM และซ่อมบำรุง', 'PM & Maintenance')} value={kpi.maintenance.toLocaleString()} hint={t('รอ PM / ซ่อมบำรุง', 'Awaiting PM / maintenance')} icon={Wrench} tone="purple" />
-        <StatCard label={t('หมดอายุใน 3 วัน', 'Expire in 3 days')} value={kpi.expiringIn3Days.toLocaleString()} hint={t('จะหมดอายุภายใน 3 วัน (รวมวันนี้)', 'Expires within 3 days (incl. today)')} icon={CalendarClock} tone="orange" />
-        <StatCard label={t('หมดอายุแล้ว', 'Expired')} value={kpi.expired.toLocaleString()} hint={t('เลยกำหนด usage.exp แล้ว', 'Past usage.exp')} icon={TriangleAlert} tone="red" />
+        <StatCard label={t('Fixture', 'Fixture')} value={kpi.total.toLocaleString()} hint={t('Fixture ทั้งหมดในระบบ', 'All fixtures in the system')} icon={Boxes} tone="blue" active={kpiPreset === 'total'} onClick={() => applyKpiFilter('total')} />
+        <StatCard label={fixtureStatus('In Use')} value={kpi.inUse.toLocaleString()} hint={t('ติดตั้งใช้งานอยู่ที่ไลน์ผลิต', 'Installed and in use on the production line')} icon={Activity} tone="red" active={kpiPreset === 'inUse'} onClick={() => applyKpiFilter('inUse')} />
+        <StatCard label={fixtureStatus('In Stock')} value={kpi.inStock.toLocaleString()} hint={t('พร้อมใช้งานในคลัง', 'Ready for use in stock')} icon={PackageCheck} tone="emerald" active={kpiPreset === 'inStock'} onClick={() => applyKpiFilter('inStock')} />
+        <StatCard label={t('PM และซ่อมบำรุง', 'PM & Maintenance')} value={kpi.maintenance.toLocaleString()} hint={t('รอ PM / ซ่อมบำรุง', 'Awaiting PM / maintenance')} icon={Wrench} tone="purple" active={kpiPreset === 'maintenance'} onClick={() => applyKpiFilter('maintenance')} />
+        <StatCard label={t('หมดอายุใน 3 วัน', 'Expire in 3 days')} value={kpi.expiringIn3Days.toLocaleString()} hint={t('จะหมดอายุภายใน 3 วันข้างหน้า', 'Expires within the next 3 days')} icon={CalendarClock} tone="orange" active={kpiPreset === 'expiring3'} onClick={() => applyKpiFilter('expiring3')} />
+        <StatCard label={t('หมดอายุแล้ว', 'Expired')} value={kpi.expired.toLocaleString()} hint={t('ถึงหรือเลยกำหนดวันหมดอายุแล้ว', 'At or past expiration date')} icon={TriangleAlert} tone="red" active={kpiPreset === 'expired'} onClick={() => applyKpiFilter('expired')} />
       </div>
 
       <Card className="p-4">
@@ -770,42 +812,32 @@ export default function FixtureListPage() {
           </p>
         </div>
 
-        <div className="mt-3 border-t border-slate-100 px-3 pt-3">
-          <SectionHeader title={t('กรองข้อมูล Fixture', 'Filter fixtures')} className="mb-2" />
-          <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-            {filterFields.map((field) => (
-              <FormField key={field.key} label={field.label} className={field.kind === 'text' ? 'sm:col-span-2 md:col-span-2' : ''}>
-                {field.kind === 'text' ? (
-                  <Input
-                    className="font-mono"
-                    value={filters[field.key] || ''}
-                    onChange={(event) => setFilter(field.key, event.target.value)}
-                    placeholder={field.placeholder}
-                  />
-                ) : (
-                  <SearchableSelect
-                    value={filters[field.key]}
-                    onChange={(value) => setFilter(field.key, value)}
-                    options={field.options}
-                    placeholder={t('ทั้งหมด', 'All')}
-                    clearable
-                  />
-                )}
-              </FormField>
-            ))}
+        <div className="mt-2 border-t border-slate-100 pt-2">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+            <span className="text-[10px] font-black uppercase tracking-[0.16em] text-slate-500">
+              {t('กรองข้อมูล Fixture', 'Filter fixtures')}
+            </span>
+            {activeFilterCount ? (
+              <span className="rounded-full bg-blue-600 px-1.5 py-0.5 text-[9px] font-black leading-none text-white">
+                {activeFilterCount}
+              </span>
+            ) : null}
+            <div className="ml-auto flex items-center gap-1.5">
+              <Button variant="secondary" size="sm" icon={RotateCcw} onClick={clearFilters} disabled={fixtureLoading}>
+                {t('ล้างตัวกรอง', 'Clear filters')}
+              </Button>
+              <Button size="sm" icon={Search} onClick={runSearch} disabled={fixtureLoading}>
+                {fixtureLoading
+                  ? t('กำลังค้นหา…', 'Searching…')
+                  : t('Search', 'Search')}
+              </Button>
+            </div>
           </div>
-          <div className="mt-4 flex flex-wrap items-center gap-2.5">
-            <Button icon={Search} onClick={runSearch} disabled={fixtureLoading}>
-              {fixtureLoading
-                ? t('กำลังค้นหา…', 'Searching…')
-                : t('Search', 'Search')}
-            </Button>
-            <Button variant="secondary" icon={RotateCcw} onClick={clearFilters} disabled={fixtureLoading}>
-              {t('ล้างตัวกรอง', 'Clear filters')}
-            </Button>
+          <div className="mt-2 grid auto-rows-fr grid-cols-2 gap-x-2 gap-y-1.5 lg:grid-cols-4 xl:grid-cols-6">
+            {filterFields.map(renderFilterField)}
           </div>
           {fixtureError ? (
-            <p className="mt-2 text-[11px] font-semibold text-red-600">{fixtureError}</p>
+            <p className="mt-1.5 text-[11px] font-semibold text-red-600">{fixtureError}</p>
           ) : null}
         </div>
       </Card>
@@ -834,6 +866,7 @@ export default function FixtureListPage() {
               emptyTitle={t('ไม่พบ Fixture', 'No fixtures found')}
               rowClassName={(row) => (isExpiredRow(row) ? 'bg-red-50' : '')}
               dividedRows="divide-y divide-slate-300"
+              onRowClick={(row) => setSelectedTraceSn(row.sn)}
             />
           )}
         </Card>
@@ -926,6 +959,12 @@ export default function FixtureListPage() {
           </div>
         )
       }
+
+      <FixtureTraceabilityModal
+        open={Boolean(selectedTraceSn)}
+        sn={selectedTraceSn}
+        onClose={() => setSelectedTraceSn('')}
+      />
 
       <Modal
         open={Boolean(pendingImport)}

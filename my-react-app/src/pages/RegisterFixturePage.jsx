@@ -13,7 +13,7 @@ import SearchableSelect from '../components/ui/SearchableSelect'
 import Button from '../components/ui/Button'
 import { useToast } from '../components/ui/Toast'
 import { useLabels, useServerMessage } from '../lib/i18n'
-import { cn } from '../lib/format'
+import { cn, formatDate } from '../lib/format'
 import { PROCESS_TYPES, processTypeLabel } from '../lib/constants'
 
 const STEP_OPTIONS = ['STEP1', 'STEP2', 'STEP ROTOR', 'STEP WINDING', 'TEST STEP']
@@ -752,7 +752,10 @@ export default function RegisterFixturePage({ user }) {
                           />
                         </td>
                         <td className="whitespace-nowrap px-3 py-2 text-slate-600">
-                          <CellWithExisting value={item.exp} existing={item.existing?.exp} />
+                          <CellWithExisting
+                            value={item.exp ? formatDate(item.exp, item.exp) : item.exp}
+                            existing={item.existing?.exp ? formatDate(item.existing.exp, item.existing.exp) : item.existing?.exp}
+                          />
                         </td>
                         <td className="whitespace-nowrap px-3 py-2 text-right text-slate-600">
                           <CellWithExisting value={item.current ?? 0} existing={item.existing?.usage?.current} right />

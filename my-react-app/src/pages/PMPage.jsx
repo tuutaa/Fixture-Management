@@ -144,7 +144,7 @@ const countPmStates = (list = []) => {
 }
 
 export default function PMPage({ user }) {
-  const { t, pmState } = useLabels()
+  const { t, pmState, lang } = useLabels()
   const sm = useServerMessage()
   const toast = useToast()
   const isAdmin = isAdminUser(user)
@@ -294,7 +294,8 @@ export default function PMPage({ user }) {
     )
   }, [viewMonth])
 
-  const compactMonthLabel = `${t(MONTHS_TH[viewMonth.getMonth()], MONTHS_EN[viewMonth.getMonth()]).slice(0, 3)} ${viewMonth.getFullYear()}`
+  /* Thai calendar header uses the Buddhist year (2569), English the Gregorian. */
+  const compactMonthLabel = `${t(MONTHS_TH[viewMonth.getMonth()], MONTHS_EN[viewMonth.getMonth()]).slice(0, 3)} ${viewMonth.getFullYear() + (lang === 'TH' ? 543 : 0)}`
   const weekdays = t(WEEKDAYS_TH.join(' '), WEEKDAYS_EN.join(' ')).split(' ')
   const stateLabel = (state) =>
     state === 'planned' ? t('วางแผนแล้ว', 'Planned') : pmState(state)
@@ -590,7 +591,7 @@ export default function PMPage({ user }) {
         res?.message
           ? sm(res.message)
           : target.type === 'single'
-            ? t(`${target.fixture.sn} → Maintenance · เริ่มทำ PM ${date}`, `${target.fixture.sn} → Maintenance · PM started ${date}`)
+            ? t(`${target.fixture.sn} → Maintenance · เริ่มทำ PM ${formatDate(date, date)}`, `${target.fixture.sn} → Maintenance · PM started ${formatDate(date, date)}`)
             : t(
                 `เริ่ม PM Line ${target.line} / Model ${target.model} ${res?.count ?? target.rows.length} ตัว → Maintenance`,
                 `Started PM for ${res?.count ?? target.rows.length} fixture(s) in line ${target.line} / model ${target.model} → Maintenance`,
@@ -725,7 +726,7 @@ export default function PMPage({ user }) {
           </span>
           <span>
             {t('Exp', 'Exp')} <b className="font-mono text-slate-700">{formatDate(row.usage?.exp)}</b>
-            {row.pmDate ? ` · ${row.pmDate}` : ''}
+            {row.pmDate ? ` · ${formatDate(row.pmDate, row.pmDate)}` : ''}
           </span>
         </div>
         <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[9px] font-bold text-slate-400">

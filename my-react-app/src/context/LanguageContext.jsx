@@ -1,6 +1,7 @@
 /* eslint-disable react-refresh/only-export-components */
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
-import { getUiText } from '../lib/translations'
+import { getUiText, normalizeThaiCopy } from '../lib/translations'
+import { setUiLang } from '../lib/format'
 
 const LanguageContext = createContext()
 
@@ -30,9 +31,13 @@ export const LanguageProvider = ({ children }) => {
 
   useEffect(() => {
     document.documentElement.lang = lang === 'TH' ? 'th' : 'en'
+    /* Keep the plain date formatters (formatDate, ...) in the same language. */
+    setUiLang(lang)
   }, [lang])
 
-  const t = useCallback((th, en) => (lang === 'TH' ? th : (en ?? th)), [lang])
+  /* Thai output goes through loanword normalization (Line -> ไลน์,
+   * Model -> โมเดล, ...) so Thai copy is consistent systemwide. */
+  const t = useCallback((th, en) => (lang === 'TH' ? normalizeThaiCopy(th) : (en ?? th)), [lang])
 
   // Key-based copy for common labels that were previously hardcoded English.
   const ui = useCallback((key) => getUiText(key, lang), [lang])

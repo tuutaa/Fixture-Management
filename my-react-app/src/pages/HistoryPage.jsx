@@ -25,7 +25,7 @@ import {
 import { Badge } from '../components/ui/Badge'
 import { Input, NativeSelect } from '../components/ui/Field'
 import Button from '../components/ui/Button'
-import { formatDateTime, formatTime, parseDate } from '../lib/format'
+import { formatDateLong, formatDateTime, formatTime, parseDate } from '../lib/format'
 import { useLabels, useServerMessage } from '../lib/i18n'
 import { HISTORY_SECTION_ACTIONS } from '../lib/constants'
 
@@ -84,12 +84,7 @@ const dateLabel = (key, t) => {
   yesterday.setDate(yesterday.getDate() - 1)
   if (key === todayKey) return t('วันนี้', 'Today')
   if (key === dateKey(yesterday)) return t('เมื่อวาน', 'Yesterday')
-  return new Intl.DateTimeFormat('en-GB', {
-    weekday: 'short',
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).format(date)
+  return formatDateLong(date, key)
 }
 
 const timeValue = (item) => {

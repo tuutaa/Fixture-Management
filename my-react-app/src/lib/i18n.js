@@ -1,5 +1,7 @@
 import { useCallback, useMemo } from 'react'
 import { useLanguage } from '../context/LanguageContext'
+import { normalizeThaiCopy } from './translations'
+import { localizeDatesInText } from './format'
 
 export { useLanguage }
 
@@ -43,7 +45,7 @@ const LABELS = {
     'over-due': ['เกินกำหนด PM', 'PM Over Due'],
   },
   requestType: {
-    'Change Model': ['เปลี่ยนรุ่น', 'Change Model'],
+    'Change Model': ['เปลี่ยนโมเดล', 'Change Model'],
     Replace: ['เปลี่ยน Fixture', 'Replace'],
     Breakdown: ['เสีย', 'Breakdown'],
   },
@@ -271,12 +273,19 @@ const dynamicMessage = (text) => {
 }
 
 export function useServerMessage() {
-  const { t } = useLanguage()
+  const { t, lang } = useLanguage()
   return useCallback((message) => {
     const text = String(message || '')
     const english = MESSAGES[text]
-    if (english) return t(text, english)
-    const translated = dynamicMessage(text)
-    return translated ? t(translated[0], translated[1]) : text
-  }, [t])
+    let out
+    if (english) {
+      out = t(text, english)
+    } else {
+      const translated = dynamicMessage(text)
+      /* Raw Thai server messages also get the loanword normalization. */
+      out = translated ? t(translated[0], translated[1]) : (lang === 'TH' ? normalizeThaiCopy(text) : text)
+    }
+    /* Dates embedded in the message (ISO or DD/MM/YYYY) follow the UI language. */
+    return localizeDatesInText(out)
+  }, [t, lang])
 }
